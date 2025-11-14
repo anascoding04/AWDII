@@ -3,6 +3,7 @@ Text extraction utilities for various document formats.
 Supports TXT, PDF, and DOCX files.
 """
 import io
+import os
 from typing import Optional
 from fastapi import UploadFile
 import PyPDF2
@@ -12,6 +13,46 @@ from docx import Document
 class TextExtractionError(Exception):
     """Custom exception for text extraction errors."""
     pass
+
+
+def extract_text_from_file(file_path: str) -> str:
+    """
+    Extract text from a file path based on file extension.
+    
+    Args:
+        file_path: Path to the file
+        
+    Returns:
+        Extracted text content
+        
+    Raises:
+        TextExtractionError: If extraction fails or file type unsupported
+    """
+    if not os.path.exists(file_path):
+        raise TextExtractionError(f"File not found: {file_path}")
+    
+    # Read file content
+    with open(file_path, 'rb') as f:
+        content = f.read()
+    
+    # Get file extension
+    filename = file_path.lower()
+    
+    try:
+        if filename.endswith('.txt'):
+            return extract_text_from_txt(content)
+        elif filename.endswith('.pdf'):
+            return extract_text_from_pdf(content)
+        elif filename.endswith('.docx'):
+            return extract_text_from_docx(content)
+        else:
+            raise TextExtractionError(
+                f"Unsupported file type. Supported formats: .txt, .pdf, .docx"
+            )
+    except TextExtractionError:
+        raise
+    except Exception as e:
+        raise TextExtractionError(f"Failed to extract text from {filename}: {str(e)}")
 
 
 async def extract_text_from_upload(file: UploadFile) -> str:

@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Search, Trash2 } from 'lucide-react';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { benchmarkAPI } from '../api/endpoints';
 
 const RetrievalBenchmarks = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [benchmarks, setBenchmarks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -36,9 +38,13 @@ const RetrievalBenchmarks = () => {
 
     setCreating(true);
     try {
+      const params = new URLSearchParams(location.search);
+      const documentIdParam = params.get('document_id');
+      const maybeDocId = documentIdParam ? parseInt(documentIdParam, 10) : undefined;
       const response = await benchmarkAPI.create({ 
         name: newBenchmarkName,
-        benchmark_type: 'retrieval'
+        benchmark_type: 'retrieval',
+        ...(maybeDocId ? { document_id: maybeDocId } : {})
       });
       setNewBenchmarkName('');
       setShowCreateForm(false);
@@ -85,7 +91,7 @@ const RetrievalBenchmarks = () => {
       <div className="flex justify-between items-center mb-8">
         <div>
           <div className="flex items-center gap-3 mb-2">
-            <span className="text-4xl">🔍</span>
+            <div className="p-2 bg-cyan-100 rounded-lg"><Search className="w-8 h-8 text-cyan-600" /></div>
             <h1 className="text-3xl font-bold text-gray-900">Retrieval Benchmarks</h1>
           </div>
           <p className="text-gray-600 mt-1">Optimize chunking strategies and retrieval parameters</p>
@@ -147,7 +153,7 @@ const RetrievalBenchmarks = () => {
 
       {benchmarks.length === 0 ? (
         <div className="card text-center py-12">
-          <div className="text-6xl mb-4">🔍</div>
+          <Search className="w-16 h-16 mb-4 text-cyan-600" />
           <h3 className="text-xl font-semibold text-gray-900 mb-2">No retrieval benchmarks yet</h3>
           <p className="text-gray-600 mb-6">Create your first retrieval benchmark to optimize chunking and search</p>
           <button
@@ -170,7 +176,7 @@ const RetrievalBenchmarks = () => {
                     Created: {new Date(benchmark.created_at).toLocaleDateString()}
                   </p>
                 </div>
-                <div className="text-3xl">🔍</div>
+                <Search className="w-8 h-8 text-cyan-600" />
               </div>
               
               <div className="mt-4 pt-4 border-t border-gray-200">
@@ -186,7 +192,7 @@ const RetrievalBenchmarks = () => {
                     className="text-red-600 hover:text-red-700 font-medium text-sm"
                     title="Delete benchmark"
                   >
-                    🗑️ Delete
+                    <Trash2 className="w-4 h-4 inline mr-1" />Delete
                   </button>
                 </div>
               </div>

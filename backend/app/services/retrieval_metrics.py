@@ -11,9 +11,8 @@ Computes metrics to evaluate retrieval effectiveness:
 - redundancy: Semantic overlap between retrieved documents
 - latency: Retrieval time in milliseconds
 """
-from typing import List, Dict, Tuple, Optional
+from typing import List, Dict, Optional
 import numpy as np
-import time
 
 
 def compute_recall_at_k(
@@ -246,7 +245,7 @@ def normalize_metrics(
     normalized = {}
     
     # Extract min/max for each metric across all configurations
-    metric_keys = ['recall_at_k', 'precision_at_k', 'mrr', 'ndcg_at_k', 
+    metric_keys = ['recall_at_k', 'precision_at_k', 'f1_at_k', 'mrr', 'ndcg_at_k', 
                    'hit_rate_at_k', 'average_similarity', 'redundancy', 'latency_ms']
     
     for key in metric_keys:
@@ -290,13 +289,11 @@ def aggregate_retrieval_quality_score(
         Retrieval quality score (0.0 to 1.0)
     """
     if weights is None:
-        # Default: equal weights, excluding latency and redundancy from main score
-        # (they're already factored in via normalization)
+        # F1 already captures precision/recall balance - don't double count
         weights = {
-            'recall_at_k': 1.0,
-            'precision_at_k': 1.0,
-            'mrr': 1.0,
-            'ndcg_at_k': 1.0,
+            'f1_at_k': 3.0,          # Highest - balances precision & recall
+            'mrr': 2.0,
+            'ndcg_at_k': 2.0,
             'hit_rate_at_k': 1.0,
             'average_similarity': 1.0
         }
@@ -313,6 +310,107 @@ def aggregate_retrieval_quality_score(
     quality_score = weighted_sum / total_weight
     
     return quality_score
+
+
+def compute_absolute_quality_score(
+    raw_metrics: Dict[str, float],
+    weights: Optional[Dict[str, float]] = None
+) -> float:
+    """
+    Compute an absolute quality score from raw metrics (0-100).
+    This score is comparable across different benchmark runs.
+    Does NOT include latency - pure quality metrics only.
+    
+    The score is a weighted average of the raw metrics, where:
+    - recall, precision, MRR, nDCG, hit_rate are already 0-1 (higher is better)
+    - average_similarity is 0-1 (higher is better)
+    - redundancy is 0-1 (lower is better, so we invert it)
+    - latency is excluded from quality score
+    
+    Args:
+        raw_metrics: Dict of raw metrics
+        weights: Optional dict of weights for each metric
+        
+    Returns:
+        Absolute quality score (0.0 to 100.0)
+    """
+    if weights is None:
+        # F1 already captures precision/recall balance - don't double count
+        weights = {
+            'f1_at_k': 4.0,          # Highest weight - balances precision & recall
+            'mrr': 2.0,              # Very important - relevant docs should rank high
+            'ndcg_at_k': 2.0,        # Very important - ranking quality
+            'hit_rate_at_k': 0.5,    # Basic success metric
+            'average_similarity': 0.5,  # Nice to have
+            'redundancy': 1.0        # Diversity bonus (inverted) - penalize duplicates
+        }
+    
+    total_weight = sum(weights.values())
+    if total_weight == 0:
+        return 0.0
+    
+    weighted_sum = 0.0
+    
+    for metric, weight in weights.items():
+        if metric not in raw_metrics:
+            continue
+            
+        value = raw_metrics[metric]
+        
+        # Invert redundancy (lower is better)
+        if metric == 'redundancy':
+            value = 1.0 - value
+        
+        weighted_sum += value * weight
+    
+    # Scale to 0-100
+    quality_score = (weighted_sum / total_weight) * 100.0
+    
+    return quality_score
+
+
+def compute_performance_score(
+    raw_metrics: Dict[str, float],
+    quality_weight: float = 0.7,
+    latency_weight: float = 0.3,
+    max_acceptable_latency_ms: float = 1000.0
+) -> float:
+    """
+    Compute a performance score that combines quality and latency (0-100).
+    
+    This score balances retrieval quality with speed:
+    - Quality (70% by default): Core retrieval metrics
+    - Latency (30% by default): Speed penalty (lower latency = higher score)
+    
+    Args:
+        raw_metrics: Dict of raw metrics including 'latency_ms'
+        quality_weight: Weight for quality component (0-1)
+        latency_weight: Weight for latency component (0-1)
+        max_acceptable_latency_ms: Latency threshold (ms) where score becomes 0
+        
+    Returns:
+        Performance score (0.0 to 100.0)
+    """
+    # Get quality score (0-100)
+    quality_score = compute_absolute_quality_score(raw_metrics)
+    
+    # Get latency score (0-100, lower latency = higher score)
+    latency_ms = raw_metrics.get('latency_ms', 0.0)
+    
+    # Normalize latency: 0ms = 100, max_acceptable_latency_ms = 0
+    # Using exponential decay for more realistic scoring
+    if latency_ms <= 0:
+        latency_score = 100.0
+    elif latency_ms >= max_acceptable_latency_ms:
+        latency_score = 0.0
+    else:
+        # Linear scoring: higher latency = lower score
+        latency_score = (1.0 - (latency_ms / max_acceptable_latency_ms)) * 100.0
+    
+    # Combine scores
+    performance_score = (quality_score * quality_weight) + (latency_score * latency_weight)
+    
+    return performance_score
 
 
 def compute_all_retrieval_metrics(
@@ -341,9 +439,19 @@ def compute_all_retrieval_metrics(
     Returns:
         Dictionary of all metrics
     """
+    # Compute F1 score (harmonic mean of precision and recall)
+    precision = compute_precision_at_k(retrieved_docs, relevant_docs, k)
+    recall = compute_recall_at_k(retrieved_docs, relevant_docs, k)
+    
+    if precision + recall > 0:
+        f1_score = 2 * (precision * recall) / (precision + recall)
+    else:
+        f1_score = 0.0
+    
     metrics = {
-        'recall_at_k': compute_recall_at_k(retrieved_docs, relevant_docs, k),
-        'precision_at_k': compute_precision_at_k(retrieved_docs, relevant_docs, k),
+        'recall_at_k': recall,
+        'precision_at_k': precision,
+        'f1_at_k': f1_score,  # Balances precision and recall
         'mrr': compute_mrr(retrieved_docs, relevant_docs),
         'ndcg_at_k': compute_ndcg_at_k(retrieved_docs, relevance_scores, k),
         'hit_rate_at_k': compute_hit_rate_at_k(retrieved_docs, relevant_docs, k),

@@ -36,6 +36,33 @@ class LoginRequest(BaseModel):
     password: str
 
 
+# Document schemas
+class DocumentCreate(BaseModel):
+    """Schema for creating/uploading a document."""
+    filename: str = Field(..., min_length=1, max_length=255)
+    file_type: str = Field(..., max_length=50)
+    file_size: int = Field(..., ge=0)
+    extracted_text: Optional[str] = None
+    character_count: Optional[int] = Field(None, ge=0)
+
+
+class DocumentResponse(BaseModel):
+    """Schema for document data responses."""
+    id: int
+    owner_id: int
+    filename: str
+    file_path: str
+    file_size: int
+    file_type: str
+    character_count: Optional[int]
+    created_at: datetime
+    
+    # Computed field - will be added when fetching with benchmarks
+    benchmark_count: Optional[Dict[str, int]] = None  # {"embedding": 3, "retrieval": 2, "llm": 1}
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 # Benchmark schemas
 class BenchmarkCreate(BaseModel):
     """Schema for creating a new benchmark."""
@@ -43,6 +70,7 @@ class BenchmarkCreate(BaseModel):
     
     name: str = Field(..., min_length=1, max_length=255)
     benchmark_type: Literal["embedding", "retrieval", "llm"] = Field(..., description="Type of benchmark")
+    document_id: Optional[int] = Field(None, description="ID of the document to benchmark")
     chunk_size_min: Optional[int] = Field(None, ge=50, le=5000, description="Minimum chunk size for grid search")
     chunk_size_max: Optional[int] = Field(None, ge=50, le=5000, description="Maximum chunk size for grid search")
     chunk_size_step: Optional[int] = Field(128, ge=1, le=1000, description="Step size for chunk size iteration")
@@ -50,6 +78,7 @@ class BenchmarkCreate(BaseModel):
     overlap_pct_max: Optional[int] = Field(None, ge=0, le=100, description="Maximum overlap percentage")
     overlap_pct_step: Optional[int] = Field(10, ge=1, le=50, description="Step size for overlap percentage")
     model_name: Optional[str] = Field(None, max_length=500, description="Embedding model name or path")
+    use_local_model: Optional[bool] = Field(False, description="Use local model from local_models directory")
     normalize_embeddings: Optional[bool] = Field(True, description="L2 normalize embedding vectors")
     enable_deduplication: Optional[bool] = Field(False, description="Remove duplicate/similar chunks")
     dedup_strategy: Optional[Literal["exact", "fuzzy", "embedding"]] = Field("exact", description="Deduplication strategy")
@@ -61,8 +90,12 @@ class BenchmarkCreate(BaseModel):
     top_k_step: Optional[int] = Field(5, ge=1, le=20, description="Step size for top_k iteration")
     similarity_metric: Optional[Literal["cosine", "dot", "euclidean"]] = Field("cosine", description="Similarity metric for retrieval")
     retriever_model: Optional[str] = Field(None, max_length=500, description="Model name for retrieval embeddings")
+    use_local_retriever: Optional[bool] = Field(False, description="Use local model for retriever")
     vector_store_backend: Optional[str] = Field("faiss", max_length=100, description="Vector store backend (faiss, chromadb, pinecone)")
     reranker_model: Optional[str] = Field(None, max_length=500, description="Optional reranker model name")
+    use_local_reranker: Optional[bool] = Field(False, description="Use local model for reranker")
+    linked_embedding_benchmark_id: Optional[int] = Field(None, description="ID of embedding benchmark to use embeddings from")
+    test_questions: Optional[str] = Field(None, description="JSON string with test questions and ground truth answers")
 
 
 class BenchmarkUpdate(BaseModel):
@@ -76,6 +109,7 @@ class BenchmarkUpdate(BaseModel):
     overlap_pct_max: Optional[int] = Field(None, ge=0, le=100)
     overlap_pct_step: Optional[int] = Field(None, ge=1, le=50)
     model_name: Optional[str] = Field(None, max_length=500)
+    use_local_model: Optional[bool] = None
     normalize_embeddings: Optional[bool] = None
     enable_deduplication: Optional[bool] = None
     dedup_strategy: Optional[Literal["exact", "fuzzy", "embedding"]] = None
@@ -87,8 +121,29 @@ class BenchmarkUpdate(BaseModel):
     top_k_step: Optional[int] = Field(None, ge=1, le=20)
     similarity_metric: Optional[Literal["cosine", "dot", "euclidean"]] = None
     retriever_model: Optional[str] = Field(None, max_length=500)
+    use_local_retriever: Optional[bool] = None
     vector_store_backend: Optional[str] = Field(None, max_length=100)
     reranker_model: Optional[str] = Field(None, max_length=500)
+    use_local_reranker: Optional[bool] = None
+    linked_embedding_benchmark_id: Optional[int] = None
+    test_questions: Optional[str] = None
+    
+    # LLM configuration fields
+    llm_model_provider: Optional[str] = Field(None, max_length=100)
+    llm_model_name: Optional[str] = Field(None, max_length=500)
+    llm_temperature_min: Optional[float] = Field(None, ge=0.0, le=2.0)
+    llm_temperature_max: Optional[float] = Field(None, ge=0.0, le=2.0)
+    llm_temperature_step: Optional[float] = Field(None, ge=0.01, le=1.0)
+    llm_top_p_min: Optional[float] = Field(None, ge=0.0, le=1.0)
+    llm_top_p_max: Optional[float] = Field(None, ge=0.0, le=1.0)
+    llm_top_p_step: Optional[float] = Field(None, ge=0.01, le=1.0)
+    llm_max_tokens: Optional[int] = Field(None, ge=1, le=100000)
+    llm_frequency_penalty: Optional[float] = Field(None, ge=-2.0, le=2.0)
+    llm_presence_penalty: Optional[float] = Field(None, ge=-2.0, le=2.0)
+    llm_system_prompt: Optional[str] = None
+    llm_user_prompt_template: Optional[str] = None
+    llm_mcq_questions: Optional[str] = None
+    linked_retrieval_benchmark_id: Optional[int] = None
 
 
 class BenchmarkRead(BaseModel):
@@ -97,6 +152,7 @@ class BenchmarkRead(BaseModel):
     name: str
     benchmark_type: str
     owner_id: int
+    document_id: Optional[int] = None
     created_at: datetime
     chunk_size_min: Optional[int] = None
     chunk_size_max: Optional[int] = None
@@ -105,6 +161,7 @@ class BenchmarkRead(BaseModel):
     overlap_pct_max: Optional[int] = None
     overlap_pct_step: Optional[int] = None
     model_name: Optional[str] = None
+    use_local_model: Optional[bool] = None
     normalize_embeddings: Optional[bool] = None
     enable_deduplication: Optional[bool] = None
     dedup_strategy: Optional[str] = None
@@ -116,8 +173,29 @@ class BenchmarkRead(BaseModel):
     top_k_step: Optional[int] = None
     similarity_metric: Optional[str] = None
     retriever_model: Optional[str] = None
+    use_local_retriever: Optional[bool] = None
     vector_store_backend: Optional[str] = None
     reranker_model: Optional[str] = None
+    use_local_reranker: Optional[bool] = None
+    linked_embedding_benchmark_id: Optional[int] = None
+    test_questions: Optional[str] = None
+    
+    # LLM configuration fields
+    llm_model_provider: Optional[str] = None
+    llm_model_name: Optional[str] = None
+    llm_temperature_min: Optional[float] = None
+    llm_temperature_max: Optional[float] = None
+    llm_temperature_step: Optional[float] = None
+    llm_top_p_min: Optional[float] = None
+    llm_top_p_max: Optional[float] = None
+    llm_top_p_step: Optional[float] = None
+    llm_max_tokens: Optional[int] = None
+    llm_frequency_penalty: Optional[float] = None
+    llm_presence_penalty: Optional[float] = None
+    llm_system_prompt: Optional[str] = None
+    llm_user_prompt_template: Optional[str] = None
+    llm_mcq_questions: Optional[str] = None
+    linked_retrieval_benchmark_id: Optional[int] = None
 
     model_config = ConfigDict(from_attributes=True, protected_namespaces=())
     
@@ -128,6 +206,12 @@ class BenchmarkRead(BaseModel):
             obj.normalize_embeddings = bool(obj.normalize_embeddings)
         if hasattr(obj, 'enable_deduplication') and obj.enable_deduplication is not None:
             obj.enable_deduplication = bool(obj.enable_deduplication)
+        if hasattr(obj, 'use_local_model') and obj.use_local_model is not None:
+            obj.use_local_model = bool(obj.use_local_model)
+        if hasattr(obj, 'use_local_retriever') and obj.use_local_retriever is not None:
+            obj.use_local_retriever = bool(obj.use_local_retriever)
+        if hasattr(obj, 'use_local_reranker') and obj.use_local_reranker is not None:
+            obj.use_local_reranker = bool(obj.use_local_reranker)
         if hasattr(obj, 'dedup_threshold') and obj.dedup_threshold is not None:
             obj.dedup_threshold = obj.dedup_threshold / 100.0
         # Note: overlap percentages are kept as integers (0-100) for display
@@ -183,6 +267,9 @@ class RunRead(BaseModel):
     retrieval_config: Optional[str] = None  # JSON string
     retrieval_metrics: Optional[str] = None  # JSON string
     retrieval_quality_score: Optional[int] = None
+    
+    # ChromaDB collection reference
+    chroma_collection_id: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

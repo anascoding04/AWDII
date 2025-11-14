@@ -10,30 +10,33 @@
 
 @layer components {
   .btn {
-    @apply px-4 py-2 rounded-lg font-medium transition-colors duration-200;
+    @apply px-6 py-2.5 rounded-full font-medium transition-all duration-200 inline-flex items-center justify-center gap-2;
   }
-  
   .btn-primary {
-    @apply bg-primary-600 text-white hover:bg-primary-700 disabled:bg-gray-300 disabled:cursor-not-allowed;
+    @apply px-6 py-2.5 rounded-full font-medium inline-flex items-center justify-center gap-2 bg-gradient-to-r from-blue-600 to-cyan-600 text-white hover:from-blue-700 hover:to-cyan-700 shadow-lg hover:shadow-xl transform hover:-translate-y-0.5 active:translate-y-0 disabled:from-gray-300 disabled:to-gray-400 disabled:cursor-not-allowed disabled:shadow-none disabled:transform-none;
   }
-  
   .btn-secondary {
-    @apply bg-gray-200 text-gray-800 hover:bg-gray-300;
+    @apply px-6 py-2.5 rounded-full font-medium inline-flex items-center justify-center gap-2 bg-white text-gray-700 border-2 border-gray-300 hover:border-gray-400 hover:bg-gray-50 shadow-md hover:shadow-lg transform hover:-translate-y-0.5 active:translate-y-0;
+  }
+  .btn-danger {
+    @apply px-6 py-2.5 rounded-full font-medium inline-flex items-center justify-center gap-2 bg-gradient-to-r from-red-600 to-pink-600 text-white hover:from-red-700 hover:to-pink-700 shadow-lg hover:shadow-xl transform hover:-translate-y-0.5 active:translate-y-0;
   }
   
   .input {
-    @apply w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent;
+    @apply w-full px-4 py-2.5 border-2 border-gray-300 rounded-lg focus:outline-none focus:ring-2 
+           focus:ring-blue-500 focus:border-blue-500 transition-all duration-200
+           hover:border-gray-400;
   }
   
   .card {
-    @apply bg-white rounded-lg shadow-md p-6;
+    @apply bg-white rounded-xl shadow-md hover:shadow-lg transition-shadow duration-200 p-6;
   }
   
   .chat-bubble-user {
-    @apply bg-primary-600 text-white rounded-lg px-4 py-2 max-w-md ml-auto;
+    @apply bg-gradient-to-r from-blue-600 to-cyan-600 text-white rounded-lg px-4 py-2 max-w-md ml-auto shadow-md;
   }
   
   .chat-bubble-bot {
-    @apply bg-gray-200 text-gray-900 rounded-lg px-4 py-2 max-w-md;
+    @apply bg-white border-2 border-gray-200 text-gray-900 rounded-lg px-4 py-2 max-w-md shadow-sm;
   }
 }

@@ -8,11 +8,28 @@ from sqlalchemy.orm import sessionmaker
 from app.config import DATABASE_URL
 
 # Create SQLAlchemy engine
-engine = create_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,  # Enable connection health checks
-    echo=False  # Set to True for SQL query logging during development
-)
+engine_kwargs = {
+    "pool_pre_ping": True,
+    "echo": False,
+}
+
+# For MySQL, lower contention by using READ COMMITTED isolation level
+try:
+    if DATABASE_URL.startswith("mysql"):
+        engine_kwargs["isolation_level"] = "READ COMMITTED"
+except Exception:
+    # Fallback silently if DATABASE_URL is not a string or missing
+    pass
+
+try:
+    engine = create_engine(
+        DATABASE_URL,
+        **engine_kwargs
+    )
+except Exception as e:
+    # Fallback to default engine creation if custom kwargs not accepted
+    print(f"Warning: failed to create engine with custom kwargs ({e}). Falling back to defaults.")
+    engine = create_engine(DATABASE_URL)
 
 # Create session factory
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

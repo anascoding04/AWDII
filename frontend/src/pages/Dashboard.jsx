@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { benchmarkAPI } from '../api/endpoints';
+import { Dna, Search, Bot } from 'lucide-react';
 
 const Dashboard = () => {
   const navigate = useNavigate();
@@ -41,73 +42,82 @@ const Dashboard = () => {
     {
       id: 'embedding',
       title: 'Embedding',
-      icon: '🧬',
-      description: 'Configure and test embedding models for semantic search',
+      icon: <Dna className="w-8 h-8 text-blue-600" />,
+      description: 'Configure and test embedding models for semantic search.',
       path: '/embedding-benchmarks',
-      color: 'from-blue-500 to-blue-600',
-      hoverColor: 'hover:from-blue-600 hover:to-blue-700'
+      color: 'bg-blue-100',
+      count: countByType('embedding')
     },
     {
       id: 'retrieval',
       title: 'Retrieval',
-      icon: '🔍',
-      description: 'Optimize chunking, indexing, and retrieval parameters',
+      icon: <Search className="w-8 h-8 text-green-600" />,
+      description: 'Optimize chunking, indexing, and retrieval parameters.',
       path: '/retrieval-benchmarks',
-      color: 'from-green-500 to-green-600',
-      hoverColor: 'hover:from-green-600 hover:to-green-700'
+      color: 'bg-green-100',
+      count: countByType('retrieval')
     },
     {
       id: 'llm',
       title: 'LLM',
-      icon: '🤖',
-      description: 'Fine-tune language models, prompts, and generation settings',
+      icon: <Bot className="w-8 h-8 text-purple-600" />,
+      description: 'Fine-tune language models, prompts, and generation settings.',
       path: '/llm-benchmarks',
-      color: 'from-purple-500 to-purple-600',
-      hoverColor: 'hover:from-purple-600 hover:to-purple-700'
+      color: 'bg-purple-100',
+      count: countByType('llm')
     }
   ];
 
   return (
-    <div className="container mx-auto px-4 py-8 max-w-7xl">
-      <div className="mb-12">
-        <h1 className="text-4xl font-bold text-gray-900 mb-3">RAG Benchmarking</h1>
-        <p className="text-xl text-gray-600">Select a stage to manage and optimize your pipeline</p>
+    <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
+      <div className="mb-10">
+        <h1 className="text-3xl font-bold text-gray-900">Dashboard</h1>
+        <p className="text-lg text-gray-600 mt-1">Manage and optimize your RAG pipeline stages.</p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {stages.map((stage) => (
-          <button
+          <div
             key={stage.id}
             onClick={() => navigate(stage.path)}
-            className={`card hover:shadow-2xl transition-all duration-300 transform hover:scale-105 cursor-pointer text-left relative overflow-hidden group`}
+            className="group card p-6 flex flex-col justify-between cursor-pointer hover:shadow-xl hover:-translate-y-1 transition-all duration-300"
           >
-            <div className={`absolute inset-0 bg-gradient-to-br ${stage.color} opacity-0 group-hover:opacity-5 transition-opacity duration-300`}></div>
-            
-            <div className="relative z-10">
-              <div className="text-6xl mb-4">{stage.icon}</div>
-              <h2 className="text-2xl font-bold text-gray-900 mb-3">{stage.title}</h2>
-              <p className="text-gray-600 mb-6 min-h-[3rem]">{stage.description}</p>
-              
-              <div className="flex items-center justify-between pt-4 border-t border-gray-200">
-                <div className="text-sm text-gray-500">
-                  <span className="font-semibold text-gray-900">{countByType(stage.id)}</span> benchmark{countByType(stage.id) !== 1 ? 's' : ''}
-                </div>
-                <div className={`text-primary-600 font-semibold group-hover:translate-x-1 transition-transform duration-300`}>
-                  Manage →
-                </div>
+            <div>
+              <div className={`w-16 h-16 rounded-xl ${stage.color} flex items-center justify-center mb-4`}>
+                {stage.icon}
               </div>
+              <h2 className="text-xl font-bold text-gray-800">{stage.title}</h2>
+              <p className="text-gray-600 mt-2 min-h-[3rem]">{stage.description}</p>
             </div>
-          </button>
+            <div className="mt-6 flex items-center justify-between text-sm">
+              <span className="font-medium text-gray-700">{stage.count} Benchmark{stage.count !== 1 ? 's' : ''}</span>
+              <span className="font-semibold text-primary-600 group-hover:translate-x-1 transition-transform">
+                View All &rarr;
+              </span>
+            </div>
+          </div>
         ))}
       </div>
 
-      <div className="mt-12 card bg-gray-50">
-        <h3 className="text-lg font-semibold text-gray-900 mb-3">About RAG Stages</h3>
-        <div className="space-y-3 text-sm text-gray-600">
-          <p><strong className="text-gray-900">Embedding:</strong> Convert text into vector representations. Test different models to find the best semantic understanding for your domain.</p>
-          <p><strong className="text-gray-900">Retrieval:</strong> Chunk documents, build indices, and tune search parameters to surface the most relevant context.</p>
-          <p><strong className="text-gray-900">LLM:</strong> Configure language models and prompts to generate accurate, contextual responses from retrieved information.</p>
-        </div>
+      <div className="mt-12">
+        <h2 className="text-2xl font-bold text-gray-900 mb-4">Recent Benchmarks</h2>
+        {benchmarks.length > 0 ? (
+          <div className="space-y-4">
+            {benchmarks.slice(0, 5).map(b => (
+              <Link to={`/${b.benchmark_type}-benchmarks/${b.id}`} key={b.id} className="card flex items-center justify-between p-4 hover:shadow-md transition-shadow">
+                <div>
+                  <h3 className="font-semibold text-gray-800">{b.name}</h3>
+                  <p className="text-sm text-gray-500 capitalize">{b.benchmark_type} &bull; Created on {new Date(b.created_at).toLocaleDateString()}</p>
+                </div>
+                <div className="text-sm text-gray-500">View Details &rarr;</div>
+              </Link>
+            ))}
+          </div>
+        ) : (
+          <div className="text-center card p-8 border-2 border-dashed">
+            <p className="text-gray-600">No benchmarks found. Create one to get started!</p>
+          </div>
+        )}
       </div>
     </div>
   );

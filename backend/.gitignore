@@ -53,3 +53,6 @@ Thumbs.db
 # Database
 *.sqlite
 *.sqlite3
+
+# ChromaDB data
+chroma_data/

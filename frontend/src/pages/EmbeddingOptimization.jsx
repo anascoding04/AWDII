@@ -1,4 +1,8 @@
 import { useState, useEffect } from 'react';
+import { 
+  Dna, AlertTriangle, BarChart3, RefreshCw, Package, 
+  Ruler, Rocket, Save, Play, Gauge, Layers, SplitSquareVertical
+} from 'lucide-react';
 import { useParams, Link } from 'react-router-dom';
 import { benchmarkAPI } from '../api/endpoints';
 
@@ -23,9 +27,9 @@ const EmbeddingOptimization = () => {
   const [dedupThreshold, setDedupThreshold] = useState(0.95);
   const [savedModel, setSavedModel] = useState('');
   const [savingModel, setSavingModel] = useState(false);
+  const [useLocalModel, setUseLocalModel] = useState(false);
   
-  // Document upload state
-  const [uploadedFile, setUploadedFile] = useState(null);
+  // Run state
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState('');
   const [uploadError, setUploadError] = useState('');
@@ -33,6 +37,7 @@ const EmbeddingOptimization = () => {
 
   useEffect(() => {
     fetchBenchmark();
+    fetchLatestRun();
   }, [id]);
 
   const fetchBenchmark = async () => {
@@ -44,6 +49,9 @@ const EmbeddingOptimization = () => {
       if (response.data.model_name) {
         setHuggingFaceModel(response.data.model_name);
         setSavedModel(response.data.model_name);
+      }
+      if (response.data.use_local_model !== null && response.data.use_local_model !== undefined) {
+        setUseLocalModel(response.data.use_local_model);
       }
       // Load chunk size range settings
       if (response.data.chunk_size_min) setChunkSizeMin(response.data.chunk_size_min);
@@ -84,6 +92,56 @@ const EmbeddingOptimization = () => {
     }
   };
 
+  const normalizeRunResult = (raw) => {
+    if (!raw || typeof raw !== 'object') return null;
+
+    // "results" may be a JSON string, a dict with optimal fields, or an array
+    let resultsPayload = raw.results;
+    if (typeof resultsPayload === 'string') {
+      try { resultsPayload = JSON.parse(resultsPayload); } catch { /* ignore parse errors */ }
+    }
+
+    // If resultsPayload is an array, we only have per-config entries, look for best
+    let nested = null;
+    if (resultsPayload && !Array.isArray(resultsPayload) && typeof resultsPayload === 'object') {
+      nested = resultsPayload; // expected structure with optimal_config etc.
+    }
+
+    // Derive optimal fields from nested payload or top-level
+    const optimalConfig = nested?.optimal_config || raw.optimal_config || null;
+    const optimalScore = nested?.optimal_score ?? raw.optimal_score ?? null;
+    const optimalMetrics = nested?.optimal_metrics || raw.optimal_metrics || null;
+    const numConfigs = nested?.num_configs_tested ?? raw.num_configs_tested ?? (Array.isArray(resultsPayload) ? resultsPayload.length : null);
+    const warnings = nested?.warnings || optimalMetrics?.warnings || raw.warnings || [];
+
+    // Parse optimal metrics if present (string -> object)
+    let optimalMetricsParsed = optimalMetrics;
+    if (typeof optimalMetricsParsed === 'string') {
+      try { optimalMetricsParsed = JSON.parse(optimalMetricsParsed); } catch { /* ignore */ }
+    }
+
+    return {
+      ...raw,
+      raw_results: resultsPayload,
+      optimal_chunk_size: optimalConfig?.chunk_size ?? raw.optimal_chunk_size ?? null,
+      optimal_overlap_pct: optimalConfig?.overlap_pct ?? raw.optimal_overlap_pct ?? null,
+      best_score: optimalScore ?? raw.best_score ?? null,
+      total_configs_tested: numConfigs,
+      model_max_seq_length: optimalConfig?.model_max_seq_length ?? raw.model_max_seq_length ?? null,
+      warnings,
+      optimal_metrics_parsed: optimalMetricsParsed
+    };
+  };
+
+  const fetchLatestRun = async () => {
+    try {
+      const response = await benchmarkAPI.getLatestRun(id);
+      setRunResult(normalizeRunResult(response.data));
+    } catch (err) {
+      // No previous run found - this is expected for new benchmarks
+    }
+  };
+
   const handleSaveConfiguration = async (e) => {
     e.preventDefault();
     if (!huggingFaceModel.trim()) {
@@ -91,12 +149,12 @@ const EmbeddingOptimization = () => {
       return;
     }
 
-    // Validate range values
-    if (chunkSizeMin > chunkSizeMax) {
+    // Validate range values (convert to numbers for proper comparison)
+    if (Number(chunkSizeMin) > Number(chunkSizeMax)) {
       setError('Chunk size minimum must be less than or equal to maximum');
       return;
     }
-    if (overlapPctMin > overlapPctMax) {
+    if (Number(overlapPctMin) > Number(overlapPctMax)) {
       setError('Overlap percentage minimum must be less than or equal to maximum');
       return;
     }
@@ -112,6 +170,7 @@ const EmbeddingOptimization = () => {
       
       await benchmarkAPI.update(id, {
         model_name: huggingFaceModel,
+        use_local_model: useLocalModel,
         chunk_size_min: parseInt(chunkSizeMin) || 256,
         chunk_size_max: parseInt(chunkSizeMax) || 1024,
         chunk_size_step: parseInt(chunkSizeStep) || 256,
@@ -156,68 +215,26 @@ const EmbeddingOptimization = () => {
     return url.includes('huggingface.co/') || url.startsWith('sentence-transformers/');
   };
 
-  const handleFileUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    // Validate file type
-    const allowedTypes = ['.txt', '.pdf', '.docx'];
-    const fileName = file.name.toLowerCase();
-    if (!allowedTypes.some(ext => fileName.endsWith(ext))) {
-      setUploadError(`Unsupported file type. Allowed: ${allowedTypes.join(', ')}`);
-      return;
-    }
-
-    // Validate file size (max 10MB)
-    const maxSize = 10 * 1024 * 1024;
-    if (file.size > maxSize) {
-      setUploadError('File too large. Maximum size: 10MB');
-      return;
-    }
-
-    setUploadedFile(file);
-    setUploadError('');
-    setRunResult(null);
-  };
-
   const handleRunBenchmark = async () => {
-    if (!uploadedFile) {
-      setUploadError('Please select a document first');
+    if (!benchmark?.document_id) {
+      setUploadError('This benchmark is not linked to a document. Create it from a document to run directly.');
       return;
     }
-
     if (!savedModel) {
       setUploadError('Please save your configuration first');
       return;
     }
-
     setUploading(true);
-    setUploadProgress('Uploading document...');
+    setUploadProgress('Running embedding benchmark...');
     setUploadError('');
     setRunResult(null);
-
     try {
-      const formData = new FormData();
-      formData.append('file', uploadedFile);
-
-      setUploadProgress('Extracting text...');
-      
-      // Use the API client which handles authentication
-      const response = await benchmarkAPI.uploadDocument(id, formData);
-
-      setUploadProgress('Running embedding benchmark...');
-      
-      setUploadProgress('');
-      setRunResult(response.data);
-      setUploadedFile(null);
-      
-      // Reset file input
-      const fileInput = document.getElementById('document-upload');
-      if (fileInput) fileInput.value = '';
-
+  const response = await benchmarkAPI.createLinkedRun(id);
+  setUploadProgress('');
+  setRunResult(normalizeRunResult(response.data));
     } catch (err) {
-      console.error('Upload error:', err);
-      const errorMessage = err.response?.data?.detail || err.message || 'Failed to upload and process document';
+      console.error('Run error:', err);
+      const errorMessage = err.response?.data?.detail || err.message || 'Failed to run benchmark';
       setUploadError(errorMessage);
       setUploadProgress('');
     } finally {
@@ -256,522 +273,299 @@ const EmbeddingOptimization = () => {
 
       <div className="mb-8">
         <div className="flex items-center gap-3 mb-2">
-          <span className="text-4xl">🧬</span>
+          <div className="p-2 bg-purple-100 rounded-lg"><Dna className="w-8 h-8 text-purple-600" /></div>
           <h1 className="text-3xl font-bold text-gray-900">{benchmark?.name}</h1>
         </div>
         <p className="text-gray-600">Embedding Model Optimization</p>
       </div>
 
-      <div className="grid gap-6">
-        {/* Embedding Model Configuration */}
-        <div className="card">
-          <h2 className="text-xl font-semibold mb-4">Embedding Model Configuration</h2>
-          <p className="text-gray-600 mb-4">
-            Configure and test different embedding models for your RAG pipeline.
-          </p>
-          
-          {success && (
-            <div className="bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded-lg mb-4">
-              {success}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        {/* Left Column: Configuration */}
+        <div className="lg:col-span-2 space-y-6">
+          <form onSubmit={handleSaveConfiguration}>
+            {/* Model Configuration */}
+            <div className="card">
+              <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
+                <Package className="w-6 h-6 text-gray-600" />
+                Model Configuration
+              </h2>
+              <div className="space-y-4">
+                <div>
+                  <label htmlFor="huggingFaceModel" className="block text-sm font-medium text-gray-700 mb-1">
+                    Hugging Face Model
+                  </label>
+                  <input
+                    type="text"
+                    id="huggingFaceModel"
+                    value={huggingFaceModel}
+                    onChange={(e) => setHuggingFaceModel(e.target.value)}
+                    placeholder="e.g., sentence-transformers/all-MiniLM-L6-v2"
+                    className="input w-full"
+                  />
+                  <p className="text-xs text-gray-500 mt-1">Enter the name of a model from Hugging Face.</p>
+                </div>
+                <div className="flex items-center">
+                  <input
+                    id="useLocalModel"
+                    type="checkbox"
+                    checked={useLocalModel}
+                    onChange={(e) => setUseLocalModel(e.target.checked)}
+                    className="h-4 w-4 text-primary-600 border-gray-300 rounded focus:ring-primary-500"
+                  />
+                  <label htmlFor="useLocalModel" className="ml-2 block text-sm text-gray-900">
+                    Use Local Model
+                  </label>
+                </div>
+              </div>
             </div>
-          )}
 
-          <form onSubmit={handleSaveConfiguration} className="space-y-6">
-            <div>
-              <label htmlFor="hf-model" className="block text-sm font-medium text-gray-700 mb-2">
-                Hugging Face Model
-              </label>
-              <input
-                id="hf-model"
-                type="text"
-                value={huggingFaceModel}
-                onChange={(e) => setHuggingFaceModel(e.target.value)}
-                placeholder="e.g., sentence-transformers/all-MiniLM-L6-v2"
-                className="input w-full"
-              />
-              <p className="text-sm text-gray-500 mt-2">
-                Enter a Hugging Face model path or URL:
-              </p>
-              <ul className="text-sm text-gray-500 mt-1 ml-4 list-disc">
-                <li>Model path: <code className="bg-gray-100 px-1 rounded">sentence-transformers/all-MiniLM-L6-v2</code></li>
-                <li>Full URL: <code className="bg-gray-100 px-1 rounded">https://huggingface.co/sentence-transformers/all-mpnet-base-v2</code></li>
-              </ul>
-              {huggingFaceModel && !validateHuggingFaceUrl(huggingFaceModel) && (
-                <p className="text-sm text-amber-600 mt-2">
-                  ⚠️ This doesn't look like a valid Hugging Face model reference
-                </p>
-              )}
-            </div>
-
-            {/* Chunk Size Range Configuration */}
-            <div className="border-t border-gray-200 pt-6">
-              <h3 className="text-lg font-semibold text-gray-900 mb-4">Chunk Size Range</h3>
-              <p className="text-sm text-gray-600 mb-4">
-                Define a range of chunk sizes to test. The benchmark will evaluate all sizes from min to max using the specified step.
-              </p>
+            {/* Chunking Strategy */}
+            <div className="card">
+              <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
+                <Ruler className="w-6 h-6 text-gray-600" />
+                Chunking Strategy
+              </h2>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
-                  <label htmlFor="chunk-size-min" className="block text-sm font-medium text-gray-700 mb-2">
-                    Minimum Size
-                  </label>
-                  <input
-                    id="chunk-size-min"
-                    type="number"
-                    min="50"
-                    max="5000"
-                    value={chunkSizeMin}
-                    onChange={(e) => setChunkSizeMin(parseInt(e.target.value))}
-                    className="input w-full"
-                  />
-                  <p className="text-sm text-gray-500 mt-1">Min: 50 chars</p>
+                  <label htmlFor="chunkSizeMin" className="block text-sm font-medium text-gray-700">Min Size</label>
+                  <input type="number" id="chunkSizeMin" value={chunkSizeMin} onChange={e => setChunkSizeMin(e.target.value)} className="input w-full" />
                 </div>
-
                 <div>
-                  <label htmlFor="chunk-size-max" className="block text-sm font-medium text-gray-700 mb-2">
-                    Maximum Size
-                  </label>
-                  <input
-                    id="chunk-size-max"
-                    type="number"
-                    min="50"
-                    max="5000"
-                    value={chunkSizeMax}
-                    onChange={(e) => setChunkSizeMax(parseInt(e.target.value))}
-                    className="input w-full"
-                  />
-                  <p className="text-sm text-gray-500 mt-1">Max: 5000 chars</p>
+                  <label htmlFor="chunkSizeMax" className="block text-sm font-medium text-gray-700">Max Size</label>
+                  <input type="number" id="chunkSizeMax" value={chunkSizeMax} onChange={e => setChunkSizeMax(e.target.value)} className="input w-full" />
                 </div>
-
                 <div>
-                  <label htmlFor="chunk-size-step" className="block text-sm font-medium text-gray-700 mb-2">
-                    Step Size
-                  </label>
-                  <input
-                    id="chunk-size-step"
-                    type="number"
-                    min="1"
-                    max="1000"
-                    value={chunkSizeStep}
-                    onChange={(e) => setChunkSizeStep(parseInt(e.target.value))}
-                    className="input w-full"
-                  />
-                  <p className="text-sm text-gray-500 mt-1">Increment by</p>
+                  <label htmlFor="chunkSizeStep" className="block text-sm font-medium text-gray-700">Step</label>
+                  <input type="number" id="chunkSizeStep" value={chunkSizeStep} onChange={e => setChunkSizeStep(e.target.value)} className="input w-full" />
                 </div>
               </div>
-              <div className="mt-2 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-                <p className="text-sm text-blue-800">
-                  <strong>Will test {Math.floor((chunkSizeMax - chunkSizeMin) / chunkSizeStep) + 1} chunk sizes:</strong> {chunkSizeMin}, {chunkSizeMin + chunkSizeStep}, ..., {chunkSizeMax}
-                </p>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
+                <div>
+                  <label htmlFor="overlapPctMin" className="block text-sm font-medium text-gray-700">Min Overlap %</label>
+                  <input type="number" id="overlapPctMin" value={overlapPctMin} onChange={e => setOverlapPctMin(e.target.value)} className="input w-full" />
+                </div>
+                <div>
+                  <label htmlFor="overlapPctMax" className="block text-sm font-medium text-gray-700">Max Overlap %</label>
+                  <input type="number" id="overlapPctMax" value={overlapPctMax} onChange={e => setOverlapPctMax(e.target.value)} className="input w-full" />
+                </div>
+                <div>
+                  <label htmlFor="overlapPctStep" className="block text-sm font-medium text-gray-700">Step</label>
+                  <input type="number" id="overlapPctStep" value={overlapPctStep} onChange={e => setOverlapPctStep(e.target.value)} className="input w-full" />
+                </div>
               </div>
             </div>
 
-            {/* Overlap Percentage Range Configuration */}
-            <div className="border-t border-gray-200 pt-6">
-              <h3 className="text-lg font-semibold text-gray-900 mb-4">Overlap Percentage Range</h3>
-              <p className="text-sm text-gray-600 mb-4">
-                Define overlap as a percentage of chunk size. For each chunk size, all overlap percentages in this range will be tested.
-              </p>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div>
-                  <label htmlFor="overlap-pct-min" className="block text-sm font-medium text-gray-700 mb-2">
-                    Minimum %
-                  </label>
+            {/* Advanced Options */}
+            <div className="card">
+              <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
+                <Rocket className="w-6 h-6 text-gray-600" />
+                Advanced Options
+              </h2>
+              <div className="space-y-4">
+                <div className="flex items-center">
                   <input
-                    id="overlap-pct-min"
-                    type="number"
-                    min="0"
-                    max="100"
-                    value={overlapPctMin}
-                    onChange={(e) => setOverlapPctMin(parseInt(e.target.value))}
-                    className="input w-full"
-                  />
-                  <p className="text-sm text-gray-500 mt-1">0% (no overlap)</p>
-                </div>
-
-                <div>
-                  <label htmlFor="overlap-pct-max" className="block text-sm font-medium text-gray-700 mb-2">
-                    Maximum %
-                  </label>
-                  <input
-                    id="overlap-pct-max"
-                    type="number"
-                    min="0"
-                    max="100"
-                    value={overlapPctMax}
-                    onChange={(e) => setOverlapPctMax(parseInt(e.target.value))}
-                    className="input w-full"
-                  />
-                  <p className="text-sm text-gray-500 mt-1">100% max</p>
-                </div>
-
-                <div>
-                  <label htmlFor="overlap-pct-step" className="block text-sm font-medium text-gray-700 mb-2">
-                    Step %
-                  </label>
-                  <input
-                    id="overlap-pct-step"
-                    type="number"
-                    min="1"
-                    max="50"
-                    value={overlapPctStep}
-                    onChange={(e) => setOverlapPctStep(parseInt(e.target.value))}
-                    className="input w-full"
-                  />
-                  <p className="text-sm text-gray-500 mt-1">Increment by</p>
-                </div>
-              </div>
-              <div className="mt-2 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-                <p className="text-sm text-blue-800">
-                  <strong>Will test {Math.floor((overlapPctMax - overlapPctMin) / overlapPctStep) + 1} overlap percentages:</strong> {overlapPctMin}%, {overlapPctMin + overlapPctStep}%, ..., {overlapPctMax}%
-                </p>
-                <p className="text-sm text-blue-800 mt-1">
-                  <strong>Total configurations:</strong> {(Math.floor((chunkSizeMax - chunkSizeMin) / chunkSizeStep) + 1) * (Math.floor((overlapPctMax - overlapPctMin) / overlapPctStep) + 1)} combinations
-                </p>
-              </div>
-            </div>
-
-            {/* Normalization and Deduplication Settings */}
-            <div className="border-t border-gray-200 pt-6 space-y-6">
-              <h3 className="text-lg font-semibold text-gray-900 mb-4">Advanced Settings</h3>
-              
-              {/* Normalize Embeddings Toggle */}
-              <div className="flex items-start gap-4">
-                <div className="flex items-center h-6">
-                  <input
-                    id="normalize-embeddings"
+                    id="normalizeEmbeddings"
                     type="checkbox"
                     checked={normalizeEmbeddings}
                     onChange={(e) => setNormalizeEmbeddings(e.target.checked)}
-                    className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-gray-300 rounded"
+                    className="h-4 w-4 text-primary-600 border-gray-300 rounded focus:ring-primary-500"
                   />
-                </div>
-                <div className="flex-1">
-                  <label htmlFor="normalize-embeddings" className="block text-sm font-medium text-gray-700 mb-1">
+                  <label htmlFor="normalizeEmbeddings" className="ml-2 block text-sm text-gray-900">
                     Normalize Embeddings
                   </label>
-                  <p className="text-sm text-gray-500">
-                    Scale embeddings to unit length (L2 normalization). Recommended for most use cases. 
-                    Improves cosine similarity calculations and metric scores by ~8-12 points.
-                  </p>
                 </div>
-              </div>
-
-              {/* Enable Deduplication Toggle */}
-              <div className="flex items-start gap-4">
-                <div className="flex items-center h-6">
+                <div className="flex items-center">
                   <input
-                    id="enable-deduplication"
+                    id="enableDeduplication"
                     type="checkbox"
                     checked={enableDeduplication}
                     onChange={(e) => setEnableDeduplication(e.target.checked)}
-                    className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-gray-300 rounded"
+                    className="h-4 w-4 text-primary-600 border-gray-300 rounded focus:ring-primary-500"
                   />
-                </div>
-                <div className="flex-1">
-                  <label htmlFor="enable-deduplication" className="block text-sm font-medium text-gray-700 mb-1">
-                    Enable Chunk Deduplication
+                  <label htmlFor="enableDeduplication" className="ml-2 block text-sm text-gray-900">
+                    Enable Deduplication
                   </label>
-                  <p className="text-sm text-gray-500">
-                    Remove duplicate or highly similar text chunks before embedding. 
-                    Improves redundancy and compactness scores by ~5-8 points.
-                  </p>
                 </div>
-              </div>
-
-              {/* Deduplication Strategy (only shown when enabled) */}
-              {enableDeduplication && (
-                <div className="ml-8 space-y-4 p-4 bg-gray-50 rounded-lg border border-gray-200">
-                  <div>
-                    <label htmlFor="dedup-strategy" className="block text-sm font-medium text-gray-700 mb-2">
-                      Deduplication Strategy
-                    </label>
-                    <select
-                      id="dedup-strategy"
-                      value={dedupStrategy}
-                      onChange={(e) => setDedupStrategy(e.target.value)}
-                      className="input w-full"
-                    >
-                      <option value="exact">Exact Match - Remove identical chunks only</option>
-                      <option value="fuzzy">Fuzzy Match - Remove similar chunks (character-based)</option>
-                      <option value="embedding">Embedding Match - Remove semantically similar chunks</option>
-                    </select>
-                    <p className="text-sm text-gray-500 mt-1">
-                      {dedupStrategy === 'exact' && 'Fastest. Only removes exact duplicates.'}
-                      {dedupStrategy === 'fuzzy' && 'Medium speed. Uses character-level similarity.'}
-                      {dedupStrategy === 'embedding' && 'Slowest but most accurate. Uses semantic similarity.'}
-                    </p>
-                  </div>
-
-                  {/* Threshold slider (only for fuzzy and embedding) */}
-                  {(dedupStrategy === 'fuzzy' || dedupStrategy === 'embedding') && (
+                {enableDeduplication && (
+                  <div className="pl-6 space-y-4">
                     <div>
-                      <label htmlFor="dedup-threshold" className="block text-sm font-medium text-gray-700 mb-2">
-                        Similarity Threshold: {(dedupThreshold * 100).toFixed(0)}%
-                      </label>
-                      <input
-                        id="dedup-threshold"
-                        type="range"
-                        min="0.80"
-                        max="0.99"
-                        step="0.01"
-                        value={dedupThreshold}
-                        onChange={(e) => setDedupThreshold(parseFloat(e.target.value))}
-                        className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-primary-600"
-                      />
-                      <div className="flex justify-between text-xs text-gray-500 mt-1">
-                        <span>80% (More aggressive)</span>
-                        <span>99% (More conservative)</span>
-                      </div>
-                      <p className="text-sm text-gray-500 mt-1">
-                        Chunks with similarity ≥ {(dedupThreshold * 100).toFixed(0)}% will be considered duplicates.
-                      </p>
+                      <label htmlFor="dedupStrategy" className="block text-sm font-medium text-gray-700">Strategy</label>
+                      <select id="dedupStrategy" value={dedupStrategy} onChange={e => setDedupStrategy(e.target.value)} className="input w-full">
+                        <option value="exact">Exact</option>
+                        <option value="semantic">Semantic</option>
+                      </select>
                     </div>
-                  )}
-                </div>
-              )}
+                    <div>
+                      <label htmlFor="dedupThreshold" className="block text-sm font-medium text-gray-700">Threshold</label>
+                      <input type="number" step="0.01" min="0" max="1" id="dedupThreshold" value={dedupThreshold} onChange={e => setDedupThreshold(e.target.value)} className="input w-full" />
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
-            {savedModel && (
-              <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                <p className="text-sm text-blue-800">
-                  <span className="font-semibold">Current configuration:</span>
-                  <br />
-                  <br />
-                  <strong>Model:</strong> {savedModel}
-                  <br />
-                  <br />
-                  <strong>Chunk Size Range:</strong> {benchmark?.chunk_size_min || '?'} to {benchmark?.chunk_size_max || '?'} (step: {benchmark?.chunk_size_step || '?'})
-                  <br />
-                  <strong>Overlap % Range:</strong> {benchmark?.overlap_pct_min !== null && benchmark?.overlap_pct_min !== undefined ? benchmark.overlap_pct_min : '?'}% to {benchmark?.overlap_pct_max !== null && benchmark?.overlap_pct_max !== undefined ? benchmark.overlap_pct_max : '?'}% (step: {benchmark?.overlap_pct_step || '?'}%)
-                  <br />
-                  <br />
-                  <strong>Normalize Embeddings:</strong> {benchmark?.normalize_embeddings ? '✓ Enabled' : '✗ Disabled'}
-                  <br />
-                  <strong>Deduplication:</strong> {benchmark?.enable_deduplication ? `✓ Enabled (${benchmark?.dedup_strategy}, ${(benchmark?.dedup_threshold * 100).toFixed(0)}%)` : '✗ Disabled'}
-                  <br />
-                  <br />
-                  <strong>Total Configurations to Test:</strong> {benchmark?.chunk_size_min && benchmark?.chunk_size_max && benchmark?.chunk_size_step && benchmark?.overlap_pct_min !== null && benchmark?.overlap_pct_max !== null && benchmark?.overlap_pct_step ? 
-                    (Math.floor((benchmark.chunk_size_max - benchmark.chunk_size_min) / benchmark.chunk_size_step) + 1) * (Math.floor((benchmark.overlap_pct_max - benchmark.overlap_pct_min) / benchmark.overlap_pct_step) + 1) : '?'}
-                </p>
+            {error && (
+              <div className="bg-red-100 border-l-4 border-red-500 text-red-700 p-4 rounded-md" role="alert">
+                <p className="font-bold">Error</p>
+                <p>{error}</p>
+              </div>
+            )}
+            {success && (
+              <div className="bg-green-100 border-l-4 border-green-500 text-green-700 p-4 rounded-md" role="alert">
+                <p className="font-bold">Success</p>
+                <p>{success}</p>
               </div>
             )}
 
-            <div className="flex gap-3">
-              <button
-                type="submit"
-                disabled={savingModel || !huggingFaceModel.trim()}
-                className="btn btn-primary"
-              >
-                {savingModel ? 'Saving...' : 'Save Configuration'}
-              </button>
-              {huggingFaceModel && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHuggingFaceModel('');
-                    setChunkSizeMin(256);
-                    setChunkSizeMax(1024);
-                    setChunkSizeStep(256);
-                    setOverlapPctMin(0);
-                    setOverlapPctMax(20);
-                    setOverlapPctStep(10);
-                    setNormalizeEmbeddings(true);
-                    setEnableDeduplication(false);
-                    setDedupStrategy('exact');
-                    setDedupThreshold(0.95);
-                  }}
-                  className="btn btn-secondary"
-                >
-                  Reset to Defaults
-                </button>
-              )}
-            </div>
-          </form>
-
-          <div className="mt-6 pt-6 border-t border-gray-200">
-            <h3 className="text-sm font-semibold text-gray-900 mb-3">Popular Models</h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              {[
-                { name: 'all-MiniLM-L6-v2', path: 'sentence-transformers/all-MiniLM-L6-v2', desc: 'Fast & efficient' },
-                { name: 'all-mpnet-base-v2', path: 'sentence-transformers/all-mpnet-base-v2', desc: 'Best quality' },
-                { name: 'all-MiniLM-L12-v2', path: 'sentence-transformers/all-MiniLM-L12-v2', desc: 'Balanced' },
-                { name: 'paraphrase-multilingual', path: 'sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2', desc: '50+ languages' },
-              ].map((model) => (
-                <button
-                  key={model.path}
-                  type="button"
-                  onClick={() => setHuggingFaceModel(model.path)}
-                  className="text-left p-3 border border-gray-200 rounded-lg hover:border-primary-500 hover:bg-primary-50 transition-colors"
-                >
-                  <div className="font-medium text-sm text-gray-900">{model.name}</div>
-                  <div className="text-xs text-gray-500">{model.desc}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="card">
-          <h2 className="text-xl font-semibold mb-4">Embedding Quality Metrics</h2>
-          <p className="text-gray-600 mb-4">
-            Computed automatically when running benchmarks. Metrics include:
-          </p>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {[
-              { name: 'Coverage Score', desc: 'How well embeddings span the semantic space', icon: '📊' },
-              { name: 'Redundancy Score', desc: 'Lack of duplicate or redundant embeddings', icon: '🔄' },
-              { name: 'Compactness Score', desc: 'Balanced clustering (not too tight/sparse)', icon: '📦' },
-              { name: 'Separability Score', desc: 'Clear separation between concepts', icon: '🎯' },
-              { name: 'Stability Score', desc: 'Consistency for similar inputs', icon: '⚖️' },
-              { name: 'Geometry Score', desc: 'Healthy geometric properties', icon: '📐' }
-            ].map((metric) => (
-              <div key={metric.name} className="border border-gray-200 rounded-lg p-4">
-                <div className="text-2xl mb-2">{metric.icon}</div>
-                <div className="font-semibold text-sm text-gray-900 mb-1">{metric.name}</div>
-                <div className="text-xs text-gray-600">{metric.desc}</div>
-              </div>
-            ))}
-          </div>
-          <div className="mt-4 p-4 bg-blue-50 border border-blue-200 rounded-lg">
-            <p className="text-sm text-blue-800">
-              <strong>Note:</strong> These metrics are automatically computed when you run a benchmark with this configuration. 
-              The final embedding quality score (0-100) is an aggregation of all six metrics.
-            </p>
-          </div>
-        </div>
-
-        {/* Document Upload and Run Section */}
-        <div className="card">
-          <h2 className="text-xl font-semibold mb-4">🚀 Run Benchmark with Document</h2>
-          <p className="text-gray-600 mb-6">
-            Upload a document to test your embedding configuration. The system will extract text, chunk it according to your settings, generate embeddings, and compute quality metrics.
-          </p>
-
-          {!savedModel && (
-            <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 mb-4">
-              <p className="text-sm text-yellow-800">
-                ⚠️ Please save your configuration first before running a benchmark.
-              </p>
-            </div>
-          )}
-
-          <div className="space-y-4">
-            {/* File Upload */}
-            <div>
-              <label htmlFor="document-upload" className="block text-sm font-medium text-gray-700 mb-2">
-                Upload Document
-              </label>
-              <div className="flex items-center gap-4">
-                <input
-                  id="document-upload"
-                  type="file"
-                  accept=".txt,.pdf,.docx"
-                  onChange={handleFileUpload}
-                  disabled={uploading || !savedModel}
-                  className="block w-full text-sm text-gray-500
-                    file:mr-4 file:py-2 file:px-4
-                    file:rounded-lg file:border-0
-                    file:text-sm file:font-semibold
-                    file:bg-primary-50 file:text-primary-700
-                    hover:file:bg-primary-100
-                    disabled:opacity-50 disabled:cursor-not-allowed"
-                />
-              </div>
-              <p className="text-sm text-gray-500 mt-2">
-                Supported formats: TXT, PDF, DOCX (Max 10MB)
-              </p>
-
-              {uploadedFile && (
-                <div className="mt-3 p-3 bg-green-50 border border-green-200 rounded-lg">
-                  <p className="text-sm text-green-800">
-                    <strong>Selected:</strong> {uploadedFile.name} ({(uploadedFile.size / 1024).toFixed(1)} KB)
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {/* Run Button */}
-            <div>
-              <button
-                onClick={handleRunBenchmark}
-                disabled={!uploadedFile || uploading || !savedModel}
-                className="btn btn-primary w-full sm:w-auto"
-              >
-                {uploading ? (
+            <div className="flex justify-end">
+              <button type="submit" className="btn btn-primary w-full sm:w-auto" disabled={savingModel}>
+                {savingModel ? (
                   <>
-                    <span className="inline-block animate-spin mr-2">⏳</span>
-                    {uploadProgress || 'Processing...'}
+                    <RefreshCw className="w-5 h-5 animate-spin" />
+                    Saving...
                   </>
                 ) : (
                   <>
-                    <span className="mr-2">🚀</span>
-                    Run Benchmark
+                    <Save className="w-5 h-5" />
+                    Save Configuration
                   </>
                 )}
               </button>
             </div>
+          </form>
+        </div>
 
-            {/* Upload Error */}
-            {uploadError && (
-              <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
-                {uploadError}
-              </div>
-            )}
-
-            {/* Results */}
-            {runResult && (
-              <div className="mt-6 p-6 bg-gradient-to-r from-green-50 to-blue-50 border-2 border-green-200 rounded-lg">
-                <h3 className="text-lg font-semibold text-gray-900 mb-4">✅ Benchmark Complete!</h3>
-                
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-                  <div className="bg-white p-4 rounded-lg border border-gray-200">
-                    <p className="text-sm text-gray-600 mb-1">Document</p>
-                    <p className="font-semibold text-gray-900">{runResult.document_name}</p>
-                    <p className="text-xs text-gray-500 mt-1">
-                      {(runResult.document_size / 1024).toFixed(1)} KB • {runResult.text_length?.toLocaleString()} characters
-                    </p>
-                  </div>
-
-                  <div className="bg-white p-4 rounded-lg border border-gray-200">
-                    <p className="text-sm text-gray-600 mb-1">Embedding Quality Score</p>
-                    <p className="text-3xl font-bold text-primary-600">
-                      {runResult.embedding_quality_score}/100
-                    </p>
-                    <p className="text-xs text-gray-500 mt-1">
-                      {runResult.status === 'completed' ? 'Optimal configuration found' : runResult.status}
-                    </p>
-                  </div>
+        {/* Right Column: Run Benchmark */}
+        <div className="space-y-6">
+          <div className="card">
+            <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
+              <Play className="w-6 h-6 text-gray-600" />
+              Run Benchmark
+            </h2>
+            <div className="space-y-4">
+              {benchmark?.document_id ? (
+                <div className="p-3 rounded-md bg-green-50 text-green-700 text-sm">
+                  This benchmark is linked to a document (ID {benchmark.document_id}). The run will use its extracted text.
                 </div>
-
-                {runResult.results && (() => {
-                  try {
-                    const results = JSON.parse(runResult.results);
-                    return (
-                      <div className="bg-white p-4 rounded-lg border border-gray-200">
-                        <p className="text-sm font-semibold text-gray-900 mb-2">Optimal Configuration:</p>
-                        {results.optimal_config && (
-                          <div className="text-sm text-gray-700 space-y-1">
-                            <p>• Chunk Size: <strong>{results.optimal_config.chunk_size}</strong> characters</p>
-                            <p>• Overlap: <strong>{results.optimal_config.overlap}</strong> characters ({results.optimal_config.overlap_pct}%)</p>
-                            <p>• Configurations Tested: <strong>{results.num_configs_tested}</strong></p>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  } catch (e) {
-                    return null;
-                  }
-                })()}
-
-                <Link
-                  to={`/benchmarks/${id}`}
-                  className="inline-block mt-4 text-sm text-primary-600 hover:text-primary-700 font-medium"
-                >
-                  View Detailed Results →
-                </Link>
-              </div>
-            )}
+              ) : (
+                <div className="p-3 rounded-md bg-yellow-50 text-yellow-700 text-sm">
+                  This benchmark is not linked to a document. Create it from a document to run directly.
+                </div>
+              )}
+              <button onClick={handleRunBenchmark} className="btn btn-primary w-full text-lg py-3" disabled={uploading || !savedModel || !benchmark?.document_id}>
+                {uploading ? (
+                  <>
+                    <RefreshCw className="w-5 h-5 animate-spin" />
+                    <span>{uploadProgress || 'Running...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-5 h-5" />
+                    <span>Run Embedding Benchmark</span>
+                  </>
+                )}
+              </button>
+              {!savedModel && (
+                <div className="flex items-start gap-2 text-yellow-600 p-3 bg-yellow-50 rounded-md">
+                  <AlertTriangle className="w-5 h-5 mt-0.5" />
+                  <p className="text-sm">You must save the configuration before running a benchmark.</p>
+                </div>
+              )}
+              {uploadError && <p className="text-sm text-red-600 mt-2">{uploadError}</p>}
+            </div>
           </div>
+
+          {runResult && (
+            <div className="card">
+              <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
+                <BarChart3 className="w-6 h-6 text-gray-600" />
+                Benchmark Results
+              </h2>
+              <div className="space-y-4">
+                {runResult.warnings?.length > 0 && (
+                  <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-sm space-y-1">
+                    {runResult.warnings.map((w,i) => (
+                      <div key={i} className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 mt-0.5" />
+                        <span>{w}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="flex justify-between items-center">
+                  <p className="font-medium text-gray-700">Optimal Chunk Size</p>
+                  <p className="font-bold text-lg text-primary-600">{runResult.optimal_chunk_size ?? 'N/A'}</p>
+                </div>
+                <div className="flex justify-between items-center">
+                  <p className="font-medium text-gray-700">Optimal Overlap</p>
+                  <p className="font-bold text-lg text-primary-600">{runResult.optimal_overlap_pct != null ? `${runResult.optimal_overlap_pct}%` : 'N/A'}</p>
+                </div>
+                <div className="flex justify-between items-center">
+                  <p className="font-medium text-gray-700">Best Score</p>
+                  <p className="font-bold text-lg text-green-600">{runResult.best_score != null ? runResult.best_score.toFixed(4) : 'N/A'}</p>
+                </div>
+                {runResult.model_max_seq_length && (
+                  <div className="flex justify-between items-center">
+                    <p className="font-medium text-gray-700">Model Max Tokens</p>
+                    <p className="font-bold text-lg text-gray-600">{runResult.model_max_seq_length}</p>
+                  </div>
+                )}
+                <div className="text-sm text-gray-500 space-y-1">
+                  <p>Total configurations tested: {runResult.total_configs_tested ?? 'N/A'}</p>
+                  <p>Time taken: {runResult.total_time ? runResult.total_time.toFixed(2) : (runResult.runtime_seconds ? runResult.runtime_seconds.toFixed(2) : 'N/A')}s</p>
+                  {Array.isArray(runResult.raw_results) && (
+                    <p className="text-xs text-gray-400">(Raw results array length: {runResult.raw_results.length})</p>
+                  )}
+                </div>
+                {/* Detailed Metric Breakdown */}
+                {runResult.optimal_metrics_parsed && (
+                  <div className="mt-6">
+                    <h3 className="text-sm uppercase tracking-wide text-gray-500 mb-3 flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-gray-600" />
+                      Metric Breakdown
+                    </h3>
+                    <div className="grid grid-cols-1 gap-5">
+                      {Object.entries(runResult.optimal_metrics_parsed).map(([key, value]) => {
+                        // Icon mapping
+                        const iconMap = {
+                          coverage_score: <Package className="w-5 h-5 text-indigo-600" />,
+                          redundancy_score: <RefreshCw className="w-5 h-5 text-pink-600" />,
+                          compactness_score: <Ruler className="w-5 h-5 text-teal-600" />,
+                          separability_score: <Dna className="w-5 h-5 text-purple-600" />,
+                          stability_score: <AlertTriangle className="w-5 h-5 text-amber-600" />,
+                          geometry_score: <BarChart3 className="w-5 h-5 text-sky-600" />
+                        };
+                        const labelMap = {
+                          coverage_score: 'Coverage',
+                          redundancy_score: 'Redundancy',
+                          compactness_score: 'Compactness',
+                          separability_score: 'Separability',
+                          stability_score: 'Stability',
+                          geometry_score: 'Geometry'
+                        };
+                        const displayValue = typeof value === 'number' ? value.toFixed(3) : 'N/A';
+                        return (
+                          <div key={key} className="p-4 rounded-md border border-gray-200 bg-white shadow-sm flex items-start gap-3 w-full min-w-0">
+                            <div className="flex-shrink-0">{iconMap[key] || <BarChart3 className="w-5 h-5 text-gray-500" />}</div>
+                            <div className="flex-1 min-w-0">
+                              <p className="text-sm font-medium text-gray-700">{labelMap[key] || key}</p>
+                              <p className="text-xs text-gray-500 break-words">Score: <span className="font-semibold text-gray-900">{displayValue}</span></p>
+                              <div className="mt-2 h-2 bg-gray-100 rounded overflow-hidden">
+                                <div
+                                  className="h-2 rounded bg-gradient-to-r from-primary-400 to-primary-600"
+                                  style={{ width: `${Math.min(100, Math.max(0, (value || 0) * 100))}%` }}
+                                ></div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

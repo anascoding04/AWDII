@@ -5,7 +5,8 @@ import ProtectedRoute from './components/ProtectedRoute';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Dashboard from './pages/Dashboard';
-import BenchmarkDetail from './pages/BenchmarkDetail';
+import Documents from './pages/Documents';
+import DocumentDetail from './pages/DocumentDetail';
 import Chatbot from './pages/Chatbot';
 import EmbeddingBenchmarks from './pages/EmbeddingBenchmarks';
 import RetrievalBenchmarks from './pages/RetrievalBenchmarks';
@@ -35,6 +36,24 @@ function App() {
               }
             />
             
+            {/* Documents */}
+            <Route
+              path="/documents"
+              element={
+                <ProtectedRoute>
+                  <Documents />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/documents/:id"
+              element={
+                <ProtectedRoute>
+                  <DocumentDetail />
+                </ProtectedRoute>
+              }
+            />
+            
             {/* Stage-specific benchmark pages */}
             <Route
               path="/embedding-benchmarks"
@@ -57,16 +76,6 @@ function App() {
               element={
                 <ProtectedRoute>
                   <LLMBenchmarks />
-                </ProtectedRoute>
-              }
-            />
-            
-            {/* Legacy benchmark detail route */}
-            <Route
-              path="/benchmarks/:id"
-              element={
-                <ProtectedRoute>
-                  <BenchmarkDetail />
                 </ProtectedRoute>
               }
             />

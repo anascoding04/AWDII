@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { benchmarkAPI } from '../api/endpoints';
 
 const LLMBenchmarks = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [benchmarks, setBenchmarks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -36,9 +37,13 @@ const LLMBenchmarks = () => {
 
     setCreating(true);
     try {
+      const params = new URLSearchParams(location.search);
+      const documentIdParam = params.get('document_id');
+      const maybeDocId = documentIdParam ? parseInt(documentIdParam, 10) : undefined;
       const response = await benchmarkAPI.create({ 
         name: newBenchmarkName,
-        benchmark_type: 'llm'
+        benchmark_type: 'llm',
+        ...(maybeDocId ? { document_id: maybeDocId } : {})
       });
       setNewBenchmarkName('');
       setShowCreateForm(false);

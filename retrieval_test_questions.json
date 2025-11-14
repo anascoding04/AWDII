@@ -1,0 +1,82 @@
+[
+  {
+    "question": "What are the three primary service models in cloud computing?",
+    "ground_truth": "The three primary service models are Infrastructure as a Service (IaaS), Platform as a Service (PaaS), and Software as a Service (SaaS)."
+  },
+  {
+    "question": "What is the CIA triad in information security?",
+    "ground_truth": "The CIA triad stands for Confidentiality, Integrity, and Availability, which forms the foundation of security principles."
+  },
+  {
+    "question": "What is the typical duration of a sprint in Scrum?",
+    "ground_truth": "Sprints are fixed-length iterations typically lasting two to four weeks."
+  },
+  {
+    "question": "What does ETL stand for in data engineering?",
+    "ground_truth": "ETL stands for Extract, Transform, and Load, which describes data pipelines that move data from various sources into centralized repositories."
+  },
+  {
+    "question": "What is the difference between symmetric and asymmetric encryption?",
+    "ground_truth": "Symmetric encryption uses the same key for encryption and decryption, while asymmetric encryption uses public and private key pairs."
+  },
+  {
+    "question": "What are the main components of microservices architecture?",
+    "ground_truth": "Microservices architecture breaks applications into small, independent services that communicate through APIs, improving scalability, maintainability, and deployment flexibility."
+  },
+  {
+    "question": "What is Net Promoter Score (NPS)?",
+    "ground_truth": "Net Promoter Score (NPS) measures customer willingness to recommend products or services to others."
+  },
+  {
+    "question": "What is the purpose of zero-trust security?",
+    "ground_truth": "Zero-trust security assumes no implicit trust and continuously verifies every user and device attempting to access resources, including multi-factor authentication, least privilege access, network segmentation, and continuous monitoring."
+  },
+  {
+    "question": "What are the differences between data lakes and data warehouses?",
+    "ground_truth": "Data lakes store raw data in its native format supporting diverse analytics use cases, while data warehouses organize structured data for business intelligence and reporting, optimizing for query performance."
+  },
+  {
+    "question": "What is serverless computing?",
+    "ground_truth": "Serverless computing allows developers to build applications without managing server infrastructure. Functions as a Service (FaaS) platforms execute code in response to events, automatically scaling based on demand."
+  },
+  {
+    "question": "What is the purpose of customer journey mapping?",
+    "ground_truth": "Customer journey mapping visualizes the complete experience from initial awareness through purchase and beyond, identifying critical interactions that influence satisfaction and loyalty."
+  },
+  {
+    "question": "What are smart contracts in blockchain?",
+    "ground_truth": "Smart contracts automatically execute agreements when predefined conditions are met, reducing manual intervention and trust requirements."
+  },
+  {
+    "question": "What is the role of Transformers in natural language processing?",
+    "ground_truth": "Transformers, introduced in 2017, have become the dominant architecture for NLP tasks, powering models like BERT, GPT, and T5."
+  },
+  {
+    "question": "What is the purpose of Kanban in project management?",
+    "ground_truth": "Kanban visualizes workflow on a board with columns representing different stages. Work-in-progress limits prevent bottlenecks and maintain flow efficiency."
+  },
+  {
+    "question": "What is green computing?",
+    "ground_truth": "Green computing reduces the environmental impact of information technology through energy-efficient hardware, virtualization, and responsible disposal."
+  },
+  {
+    "question": "What is Customer Lifetime Value (CLV)?",
+    "ground_truth": "Customer lifetime value (CLV) calculates the total revenue a business can expect from a customer relationship."
+  },
+  {
+    "question": "What are the benefits of continuous integration and continuous deployment (CI/CD)?",
+    "ground_truth": "CI/CD automates building, testing, and releasing software, enabling frequent releases with reduced risk and faster time-to-market through automated tests at multiple levels."
+  },
+  {
+    "question": "What is decentralized finance (DeFi)?",
+    "ground_truth": "Decentralized finance (DeFi) builds financial applications on blockchain networks, offering services like lending, borrowing, and trading without traditional intermediaries."
+  },
+  {
+    "question": "What are convolutional neural networks used for?",
+    "ground_truth": "Convolutional neural networks excel at computer vision tasks like image classification, object detection, and facial recognition."
+  },
+  {
+    "question": "What is deep learning and how does it work?",
+    "ground_truth": "Deep learning is a subset of machine learning that uses neural networks with multiple layers to extract high-level features from raw input data."
+  }
+]

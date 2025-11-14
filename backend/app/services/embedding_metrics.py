@@ -10,7 +10,7 @@ Computes normalized embedding quality scores (0-1 range, higher = better):
 - geometry_score: Measures healthy geometric properties of the embedding space
 """
 import numpy as np
-from typing import List, Dict, Tuple
+from typing import List, Dict
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.decomposition import PCA
 from scipy.spatial.distance import pdist, squareform
@@ -62,7 +62,7 @@ def compute_redundancy_score(embeddings: np.ndarray, threshold: float = 0.95) ->
     
     Args:
         embeddings: Array of shape (n_samples, n_features)
-        threshold: Cosine similarity threshold for considering embeddings redundant
+        threshold: Cosine similarity threshold for considering embeddings redundant (should match user's dedup_threshold)
         
     Returns:
         Normalized score between 0 and 1
@@ -159,7 +159,6 @@ def compute_separability_score(embeddings: np.ndarray, labels: np.ndarray = None
         
         if labels is not None and len(np.unique(labels)) > 1:
             # Compute within-cluster and between-cluster distances
-            unique_labels = np.unique(labels)
             within_distances = []
             between_distances = []
             
@@ -269,6 +268,10 @@ def compute_geometry_score(embeddings: np.ndarray) -> float:
     if len(embeddings) < 2:
         return 0.5
     
+    # Small samples (<10) don't have meaningful geometry - return neutral score
+    if len(embeddings) < 10:
+        return 0.5
+    
     try:
         # Check effective dimensionality using PCA
         n_components = min(len(embeddings) - 1, embeddings.shape[1])
@@ -285,33 +288,64 @@ def compute_geometry_score(embeddings: np.ndarray) -> float:
         
         # Score based on intrinsic dimensionality relative to sample size
         # Too low = degenerate, too high = noisy
-        expected_dim = min(n_components, int(np.sqrt(len(embeddings))))
-        
-        if intrinsic_dim < expected_dim * 0.5:
-            # Too low dimensional (collapsed)
-            score = intrinsic_dim / (expected_dim * 0.5)
-        elif intrinsic_dim > expected_dim * 1.5:
-            # Too high dimensional (noisy)
-            score = max(0.0, 1.0 - (intrinsic_dim - expected_dim * 1.5) / expected_dim)
+        # Adjust expectations based on sample size
+        if len(embeddings) < 30:
+            # Small samples: expect moderate dimensionality
+            expected_dim = min(n_components, max(5, int(len(embeddings) * 0.4)))
+        elif len(embeddings) < 100:
+            # Medium samples: use square root heuristic with floor
+            expected_dim = min(n_components, max(8, int(np.sqrt(len(embeddings)))))
         else:
-            # Good range
+            # Large samples: standard square root heuristic
+            expected_dim = min(n_components, int(np.sqrt(len(embeddings))))
+        
+        print(f"[Geometry] n_embeddings={len(embeddings)}, intrinsic_dim={intrinsic_dim}, expected_dim={expected_dim}")
+        
+        # Calculate ratio for smoother scoring
+        dim_ratio = intrinsic_dim / expected_dim if expected_dim > 0 else 0
+        
+        if dim_ratio < 0.4:
+            # Very low dimensional (collapsed) - linear penalty
+            score = dim_ratio / 0.4
+            print(f"[Geometry] Collapsed (ratio={dim_ratio:.2f}): score={score:.3f}")
+        elif dim_ratio > 2.5:
+            # Too high dimensional (noisy/overfitting) - exponential decay
+            excess = dim_ratio - 2.5
+            score = max(0.4, 1.0 - 0.3 * excess)  # Gentler penalty, min 0.4
+            print(f"[Geometry] Too high (ratio={dim_ratio:.2f}): score={score:.3f}")
+        elif dim_ratio < 0.7 or dim_ratio > 1.8:
+            # Slightly off - small penalty
+            if dim_ratio < 0.7:
+                score = 0.7 + 0.3 * (dim_ratio / 0.7)
+            else:
+                score = 0.7 + 0.3 * (1.0 - (dim_ratio - 1.8) / 0.7)
+            print(f"[Geometry] Suboptimal (ratio={dim_ratio:.2f}): score={score:.3f}")
+        else:
+            # Good range (0.7-1.8x expected)
             score = 1.0
+            print(f"[Geometry] Good range (ratio={dim_ratio:.2f}): score={score:.3f}")
         
         # Also check for numerical issues (NaN, Inf)
         has_issues = np.any(~np.isfinite(embeddings))
         if has_issues:
             score *= 0.5
+            print(f"[Geometry] Has numerical issues, score reduced to {score}")
         
-        return float(np.clip(score, 0.0, 1.0))
+        final_score = float(np.clip(score, 0.0, 1.0))
+        print(f"[Geometry] Final score: {final_score}")
+        return final_score
     except Exception as e:
         print(f"Error computing geometry score: {e}")
+        import traceback
+        traceback.print_exc()
         return 0.5
 
 
 def compute_all_metrics(
     embeddings: np.ndarray,
     labels: np.ndarray = None,
-    perturbations: List[np.ndarray] = None
+    perturbations: List[np.ndarray] = None,
+    redundancy_threshold: float = 0.95
 ) -> Dict[str, float]:
     """
     Compute all embedding quality metrics.
@@ -320,13 +354,14 @@ def compute_all_metrics(
         embeddings: Array of shape (n_samples, n_features)
         labels: Optional cluster labels for separability
         perturbations: Optional perturbed embeddings for stability
+        redundancy_threshold: Threshold for redundancy detection (should match dedup_threshold)
         
     Returns:
         Dictionary with all metric scores (0-1 range)
     """
     return {
         'coverage_score': compute_coverage_score(embeddings),
-        'redundancy_score': compute_redundancy_score(embeddings),
+        'redundancy_score': compute_redundancy_score(embeddings, threshold=redundancy_threshold),
         'compactness_score': compute_compactness_score(embeddings),
         'separability_score': compute_separability_score(embeddings, labels),
         'stability_score': compute_stability_score(embeddings, perturbations),
