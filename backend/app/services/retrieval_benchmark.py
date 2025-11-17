@@ -144,7 +144,8 @@ class RetrievalBenchmarkRunner:
         use_local_retriever: bool = False,
         vector_store_backend: str = "faiss",
         linked_embedding_collection_id: Optional[str] = None,
-        custom_test_questions: Optional[str] = None
+        custom_test_questions: Optional[str] = None,
+        api_url: Optional[str] = None
     ):
         """
         Initialize the retrieval benchmark runner.
@@ -165,18 +166,25 @@ class RetrievalBenchmarkRunner:
         self.custom_test_questions = custom_test_questions
         self.chroma_service = get_chroma_service() if linked_embedding_collection_id else None
         self.model_manager = ModelManager()
+        self.api_url = api_url
         
         # If using linked embeddings, we'll need sentence transformer for queries
+        # UNLESS we're using Ollama API, in which case we'll use the API for queries too
         self.sentence_transformer_model = None
-        if self.linked_embedding_collection_id:
+        if self.linked_embedding_collection_id and not (use_local_retriever and api_url):
             print("DEBUG: Initializing sentence transformer for queries...")
             # Use default model or specified retriever model
             model_name = retriever_model if retriever_model != "tfidf" else "sentence-transformers/all-MiniLM-L6-v2"
+            # Only use local_models folder if use_local_retriever is True AND api_url is None
+            # If api_url is provided, we're using Ollama API, not local_models folder
             self.sentence_transformer_model = self.model_manager.load_model(
                 model_name=model_name,
-                use_local=use_local_retriever
+                use_local=use_local_retriever and not api_url  # Only use local folder if no API URL
             )
-            print("DEBUG: Sentence transformer initialized")
+            source = "local storage" if (use_local_retriever and not api_url) else "HuggingFace Hub"
+            print(f"DEBUG: Sentence transformer loaded from {source}: {model_name}")
+        elif use_local_retriever and api_url:
+            print(f"DEBUG: Using Ollama API at {api_url} for retriever queries with model: {retriever_model}")
     
     def cleanup(self):
         """
@@ -323,20 +331,25 @@ class RetrievalBenchmarkRunner:
             # For linked embeddings: use sentence transformer (same model as embedding benchmarks)
             # For local embeddings: use TF-IDF
             if self.linked_embedding_collection_id and chunk_embeddings is not None:
-                # Use the model from initialization or load a new one
-                try:
-                    print("DEBUG: Using sentence transformer model for queries...")
-                    if self.sentence_transformer_model is None:
-                        # Fallback: load default model
-                        model = self.model_manager.load_model(
-                            model_name="sentence-transformers/all-MiniLM-L6-v2",
-                            use_local=False
-                        )
-                    else:
-                        model = self.sentence_transformer_model
-                    print(f"DEBUG: Model loaded successfully. Device: {model.device}")
-                except Exception as e:
-                    raise ValueError(f"Failed to load sentence transformer model: {str(e)}")
+                # Check if we're using Ollama API - if so, don't load a model
+                if self.use_local_retriever and self.api_url:
+                    print("DEBUG: Using Ollama API for queries, no model loading needed")
+                    model = None  # Will use API calls instead
+                else:
+                    # Use the model from initialization or load a new one
+                    try:
+                        print("DEBUG: Using sentence transformer model for queries...")
+                        if self.sentence_transformer_model is None:
+                            # Fallback: load default model from HuggingFace (not local_models)
+                            model = self.model_manager.load_model(
+                                model_name="sentence-transformers/all-MiniLM-L6-v2",
+                                use_local=False
+                            )
+                        else:
+                            model = self.sentence_transformer_model
+                        print(f"DEBUG: Model loaded successfully. Device: {model.device}")
+                    except Exception as e:
+                        raise ValueError(f"Failed to load sentence transformer model: {str(e)}")
                 
                 for item in questions_data:
                     if not isinstance(item, dict):
@@ -349,9 +362,14 @@ class RetrievalBenchmarkRunner:
                         continue
                     
                     try:
-                        # Generate embedding for ground truth using sentence transformer
+                        # Generate embedding for ground truth
                         print(f"DEBUG: Encoding ground truth: {ground_truth[:50]}...")
-                        ground_truth_embedding = model.encode([ground_truth])[0]
+                        if self.use_local_retriever and self.api_url:
+                            # Use Ollama API
+                            ground_truth_embedding = self.get_embeddings_via_api([ground_truth])[0]
+                        else:
+                            # Use sentence transformer
+                            ground_truth_embedding = model.encode([ground_truth])[0]
                         print(f"DEBUG: Ground truth embedding shape: {ground_truth_embedding.shape}")
                     except Exception as e:
                         print(f"ERROR: Failed to encode ground truth: {str(e)}")
@@ -432,6 +450,94 @@ class RetrievalBenchmarkRunner:
         except Exception as e:
             raise ValueError(f"Failed to parse test questions: {str(e)}")
     
+    def get_embeddings_via_api(self, texts: List[str]) -> np.ndarray:
+        """
+        Get embeddings from a local model server (Ollama) via API.
+        
+        Args:
+            texts: List of text strings to embed
+            
+        Returns:
+            Array of embeddings (n_texts, embedding_dim)
+        """
+        import numpy as np
+        
+        if not self.api_url:
+            raise ValueError("API URL for local retriever model is not set.")
+        
+        if not self.retriever_model:
+            raise ValueError("Retriever model name is not set.")
+        
+        try:
+            # Use Python ollama client (more reliable than HTTP API)
+            import ollama
+            print(f"Using Python ollama client for retrieval embeddings...")
+            embeddings = []
+            total_texts = len(texts)
+            
+            for i, text in enumerate(texts, 1):
+                if i % 10 == 0 or i == 1:
+                    print(f"Processing text {i}/{total_texts}...")
+                result = ollama.embeddings(model=self.retriever_model, prompt=text)
+                # Python ollama client returns a Pydantic model
+                if hasattr(result, 'embedding'):
+                    embedding = result.embedding
+                elif isinstance(result, dict) and 'embedding' in result:
+                    embedding = result['embedding']
+                else:
+                    raise ValueError("Python client returned unexpected format")
+                
+                if not embedding or len(embedding) == 0:
+                    raise ValueError(f"Python client returned empty embedding for text {i}")
+                
+                embeddings.append(embedding)
+            
+            embeddings_array = np.array(embeddings)
+            print(f"✓ Generated {len(embeddings)} embeddings via Python ollama client")
+            
+            # Validate embeddings
+            if embeddings_array.size == 0:
+                raise ValueError("Embeddings array is empty")
+            
+            if embeddings_array.shape[0] == 0:
+                raise ValueError("No embeddings in array")
+            
+            # Check for NaN or Inf values
+            if np.any(np.isnan(embeddings_array)) or np.any(np.isinf(embeddings_array)):
+                print(f"Warning: Embeddings contain NaN or Inf values. Shape: {embeddings_array.shape}")
+                embeddings_array = np.nan_to_num(embeddings_array, nan=0.0, posinf=1.0, neginf=-1.0)
+            
+            return embeddings_array
+        except ImportError:
+            # Fallback to HTTP API if Python client not available
+            print(f"Python ollama client not available, using HTTP API...")
+            import requests
+            embeddings = []
+            for text in texts:
+                response = requests.post(
+                    f"{self.api_url}/api/embeddings",
+                    json={
+                        "model": self.retriever_model,
+                        "input": text
+                    },
+                    timeout=300
+                )
+                response.raise_for_status()
+                data = response.json()
+                
+                # Ollama returns {"embedding": [...]}
+                if isinstance(data, dict) and "embedding" in data:
+                    embedding = data["embedding"]
+                    if len(embedding) == 0:
+                        raise ValueError(f"HTTP API returned empty embedding. This is a known Ollama bug. Install Python ollama client: pip install ollama")
+                    embeddings.append(embedding)
+                else:
+                    raise ValueError(f"Unexpected response format from Ollama API: {data}")
+            
+            return np.array(embeddings)
+        except Exception as e:
+            raise ValueError(f"Failed to get embeddings from Ollama: {str(e)}")
+    
     def generate_embeddings(self, texts: List[str]) -> np.ndarray:
         """
         Generate embeddings for text chunks.
@@ -442,6 +548,8 @@ class RetrievalBenchmarkRunner:
         Returns:
             Array of embeddings (n_chunks, embedding_dim)
         """
+        if self.use_local_retriever and self.api_url:
+            return self.get_embeddings_via_api(texts)
         if self.retriever_model == "tfidf":
             if self.vectorizer is None:
                 self.vectorizer = TfidfVectorizer(
@@ -553,8 +661,11 @@ class RetrievalBenchmarkRunner:
         
         for query_text, relevant_docs, relevance_scores in queries:
             # Generate query embedding
-            # Use sentence transformer if we have linked embeddings, otherwise use TF-IDF
-            if self.sentence_transformer_model is not None:
+            # Use Ollama API if configured, otherwise use sentence transformer if we have linked embeddings, otherwise use TF-IDF
+            if self.use_local_retriever and self.api_url:
+                # Use Ollama API for query embedding
+                query_embedding = self.get_embeddings_via_api([query_text])[0]
+            elif self.sentence_transformer_model is not None:
                 query_embedding = self.sentence_transformer_model.encode([query_text])[0]
             else:
                 query_embedding = self.generate_embeddings([query_text])[0]

@@ -8,7 +8,9 @@ import {
   ChevronDown, ChevronUp
 } from 'lucide-react';
 
-const RetrievalOptimization = () => {
+export default function RetrievalOptimization() {
+    const [useLocalRetriever, setUseLocalRetriever] = useState(false);
+    const [apiUrl, setApiUrl] = useState('http://localhost:11434');
   const { id } = useParams();
   const [benchmark, setBenchmark] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -68,6 +70,13 @@ const RetrievalOptimization = () => {
     try {
       const response = await benchmarkAPI.getById(id);
       const data = response.data;
+      
+      if (data.use_local_retriever !== null && data.use_local_retriever !== undefined) {
+        setUseLocalRetriever(data.use_local_retriever);
+      }
+      if (data.api_url) {
+        setApiUrl(data.api_url);
+      }
       setBenchmark(data);
       
       // Load existing configuration if available
@@ -104,12 +113,12 @@ const RetrievalOptimization = () => {
       setError('Please provide both a question and a ground truth answer');
       return;
     }
-
+    
     const question = {
       question: newQuestion.trim(),
       ground_truth: newGroundTruth.trim()
     };
-
+    
     setTestQuestions([...testQuestions, question]);
     setNewQuestion('');
     setNewGroundTruth('');
@@ -173,9 +182,10 @@ const RetrievalOptimization = () => {
         similarity_metric: similarityMetric,
         vector_store_backend: vectorStoreBackend,
         linked_embedding_benchmark_id: linkedEmbeddingBenchmarkId,
-        test_questions: testQuestions.length > 0 ? JSON.stringify(testQuestions) : null
+        test_questions: testQuestions.length > 0 ? JSON.stringify(testQuestions) : null,
+        use_local_retriever: useLocalRetriever,
+        api_url: apiUrl
       };
-      
       await benchmarkAPI.update(id, updateData);
       setSuccess('Configuration saved successfully!');
       
@@ -223,10 +233,42 @@ const RetrievalOptimization = () => {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600">Loading benchmark...</p>
+      <div>
+        <div className="mb-6">
+          <div className="flex items-center mb-2">
+            <input
+              id="useLocalRetriever"
+              type="checkbox"
+              checked={useLocalRetriever}
+              onChange={e => setUseLocalRetriever(e.target.checked)}
+              className="h-4 w-4 text-primary-600 border-gray-300 rounded focus:ring-primary-500"
+            />
+            <label htmlFor="useLocalRetriever" className="ml-2 block text-sm text-gray-900">
+              Use Local Retriever (Ollama)
+            </label>
+          </div>
+          {useLocalRetriever && (
+            <div className="mb-2">
+              <label htmlFor="retrieverApiUrl" className="block text-sm font-medium text-gray-700 mb-1">
+                Ollama API URL
+              </label>
+              <input
+                type="text"
+                id="retrieverApiUrl"
+                value={apiUrl}
+                onChange={e => setApiUrl(e.target.value)}
+                placeholder="http://localhost:11434"
+                className="input w-full"
+              />
+              <p className="text-xs text-gray-500 mt-1">Set the API URL for your local Ollama server.</p>
+            </div>
+          )}
+        </div>
+        <div className="flex items-center justify-center min-h-screen">
+          <div className="text-center">
+            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto"></div>
+            <p className="mt-4 text-gray-600">Loading benchmark...</p>
+          </div>
         </div>
       </div>
     );
@@ -349,6 +391,11 @@ const RetrievalOptimization = () => {
                 {linkedEmbeddingBenchmarkId ? (
                   <>
                     <span className="text-blue-600">✓</span> Model will be inherited from linked embedding benchmark
+                    {useLocalRetriever && (
+                      <span className="block mt-2 text-xs text-gray-600">
+                        Using Ollama model from linked benchmark (same model name and API URL)
+                      </span>
+                    )}
                   </>
                 ) : (
                   <>
@@ -359,6 +406,11 @@ const RetrievalOptimization = () => {
             </div>
             <p className="text-xs text-gray-600 mt-2">
               💡 This prevents dimension mismatch errors (e.g., 384-dim embeddings vs 1024-dim queries)
+              {useLocalRetriever && (
+                <span className="block mt-1">
+                  Note: When using local retriever, make sure the linked embedding benchmark uses the same Ollama model name.
+                </span>
+              )}
             </p>
           </div>
 
@@ -1074,6 +1126,4 @@ const RetrievalOptimization = () => {
       </div>
     </div>
   );
-};
-
-export default RetrievalOptimization;
+}

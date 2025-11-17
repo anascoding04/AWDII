@@ -26,3 +26,6 @@ sentence-transformers>=2.2.0
 
 # Vector database for embedding storage
 chromadb>=0.4.0
+
+# Ollama Python client (for embeddings workaround)
+ollama>=0.1.0

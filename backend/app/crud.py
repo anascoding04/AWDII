@@ -401,6 +401,10 @@ def update_benchmark_config(db: Session, benchmark_id: int, update: schemas.Benc
         db_benchmark.overlap_pct_step = update.overlap_pct_step
     if update.model_name is not None:
         db_benchmark.model_name = update.model_name
+    if update.use_local_model is not None:
+        db_benchmark.use_local_model = 1 if update.use_local_model else 0
+    if update.api_url is not None:
+        db_benchmark.api_url = update.api_url
     if update.normalize_embeddings is not None:
         db_benchmark.normalize_embeddings = 1 if update.normalize_embeddings else 0
     if update.enable_deduplication is not None:

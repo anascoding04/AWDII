@@ -295,6 +295,7 @@ def create_run(
             # Get embedding configuration from benchmark or run config
             model_name = benchmark.model_name or "sentence-transformers/all-MiniLM-L6-v2"
             use_local_model = bool(benchmark.use_local_model) if benchmark.use_local_model is not None else False
+            api_url = benchmark.api_url
             
             # Get range settings from benchmark
             chunk_size_min = benchmark.chunk_size_min or run.config.get('chunk_size_min', 256)
@@ -334,7 +335,8 @@ def create_run(
                 normalize_embeddings=normalize_embeddings,
                 enable_deduplication=enable_deduplication,
                 dedup_strategy=dedup_strategy,
-                dedup_threshold=dedup_threshold
+                dedup_threshold=dedup_threshold,
+                api_url=api_url
             )
             
             # Update run with results
@@ -385,8 +387,16 @@ def create_run(
                     detail="Linked embedding benchmark not found"
                 )
             
-            # CRITICAL: Use the same model from embedding benchmark to avoid dimension mismatch
+            # CRITICAL: Use the same model configuration from embedding benchmark to avoid dimension mismatch
+            # This includes model name, use_local_model flag, and api_url
             retriever_model = linked_embedding_benchmark.model_name or "tfidf"
+            use_local_retriever = bool(linked_embedding_benchmark.use_local_model) if linked_embedding_benchmark.use_local_model is not None else False
+            api_url = linked_embedding_benchmark.api_url
+            
+            print(f"DEBUG: Retrieval benchmark inheriting from embedding benchmark:")
+            print(f"  Model: {retriever_model}")
+            print(f"  Use local: {use_local_retriever}")
+            print(f"  API URL: {api_url}")
             
             # Get linked embedding collection ID
             linked_collection_id = None
@@ -435,12 +445,14 @@ def create_run(
                 print("✓ GPU memory cleared before starting retrieval benchmark")
             
             # Run retrieval benchmark with grid search (uses linked embeddings)
+            # Use model configuration from linked embedding benchmark
             runner = RetrievalBenchmarkRunner(
                 retriever_model=retriever_model,
-                use_local_retriever=bool(benchmark.use_local_retriever),
+                use_local_retriever=use_local_retriever,  # Inherit from linked embedding benchmark
                 vector_store_backend=vector_store_backend,
                 linked_embedding_collection_id=linked_collection_id,
-                custom_test_questions=custom_test_questions
+                custom_test_questions=custom_test_questions,
+                api_url=api_url  # Inherit from linked embedding benchmark
             )
             
             # Note: text parameter is ignored when linked_embedding_collection_id is set
@@ -627,11 +639,53 @@ Answer:"""
                             chroma_service = ChromaService()
                             
                             # Load the same embedding model used to create the embeddings
-                            # Get model name from the linked embedding benchmark
+                            # Get model configuration from the linked embedding benchmark (inherit local/Ollama settings)
                             embedding_benchmark = crud.get_benchmark_by_id(db, linked_benchmark.linked_embedding_benchmark_id)
-                            model_name = embedding_benchmark.model_name if embedding_benchmark else "sentence-transformers/all-MiniLM-L6-v2"
-                            print(f"DEBUG: Loading embedding model: {model_name}")
-                            embedding_model = SentenceTransformer(model_name)
+                            if not embedding_benchmark:
+                                raise ValueError("Linked embedding benchmark not found")
+                            
+                            model_name = embedding_benchmark.model_name or "sentence-transformers/all-MiniLM-L6-v2"
+                            use_local_model = bool(embedding_benchmark.use_local_model) if embedding_benchmark.use_local_model is not None else False
+                            api_url = embedding_benchmark.api_url
+                            
+                            print(f"DEBUG: Loading embedding model from linked embedding benchmark:")
+                            print(f"  Model: {model_name}")
+                            print(f"  Use local: {use_local_model}")
+                            print(f"  API URL: {api_url}")
+                            
+                            # Use the same model configuration as the embedding benchmark
+                            if use_local_model and api_url:
+                                # Using Ollama - need to use API for embeddings
+                                print(f"DEBUG: Using Ollama API for retrieval embeddings")
+                                from app.services.embedding_benchmark import EmbeddingBenchmarkRunner
+                                embedding_runner = EmbeddingBenchmarkRunner(
+                                    model_name=model_name,
+                                    use_local_model=True,
+                                    api_url=api_url,
+                                    normalize_embeddings=True
+                                )
+                                # Create a wrapper that provides encode() method for ChromaDB compatibility
+                                class OllamaEmbeddingWrapper:
+                                    def __init__(self, runner):
+                                        self.runner = runner
+                                    
+                                    def encode(self, texts, convert_to_numpy=True, **kwargs):
+                                        """Wrapper to make Ollama runner compatible with ChromaDB's encode() interface."""
+                                        embeddings = self.runner.generate_embeddings(texts if isinstance(texts, list) else [texts])
+                                        if not isinstance(texts, list):
+                                            return embeddings[0] if len(embeddings) > 0 else embeddings
+                                        return embeddings
+                                
+                                embedding_model = OllamaEmbeddingWrapper(embedding_runner)
+                            else:
+                                # Using HuggingFace or local model
+                                from app.services.model_manager import ModelManager
+                                model_manager = ModelManager()
+                                embedding_model = model_manager.load_model(
+                                    model_name=model_name,
+                                    use_local=use_local_model and not api_url
+                                )
+                                print(f"DEBUG: Loaded embedding model from {'local storage' if use_local_model else 'HuggingFace'}")
                             
                             # Get the best top_k from the retrieval benchmark
                             best_config = json.loads(best_run.retrieval_config) if best_run.retrieval_config else {}
@@ -713,7 +767,8 @@ Answer:"""
                 user_prompt_template=user_prompt_template,
                 temperature_values=temperature_values,
                 top_p_values=top_p_values,
-                max_tokens=max_tokens
+                max_tokens=max_tokens,
+                api_url=benchmark.llm_api_url
             )
             
             print(f"DEBUG: run_benchmark returned: {type(result)}")
@@ -850,6 +905,7 @@ def create_run_with_linked_document(
     try:
         model_name = benchmark.model_name or "sentence-transformers/all-MiniLM-L6-v2"
         use_local_model = bool(benchmark.use_local_model) if benchmark.use_local_model is not None else False
+        api_url = benchmark.api_url
         chunk_size_min = benchmark.chunk_size_min or 256
         chunk_size_max = benchmark.chunk_size_max or 1024
         chunk_size_step = benchmark.chunk_size_step or 256
@@ -904,7 +960,8 @@ def create_run_with_linked_document(
             dedup_strategy=dedup_strategy,
             dedup_threshold=dedup_threshold,
             store_embeddings=True,
-            chroma_collection_name=collection_name
+            chroma_collection_name=collection_name,
+            api_url=api_url
         )
 
         update_data = schemas.RunUpdate(
@@ -1022,6 +1079,8 @@ async def create_run_with_document(
         try:
             # Get embedding configuration from benchmark
             model_name = benchmark.model_name or "sentence-transformers/all-MiniLM-L6-v2"
+            use_local_model = bool(benchmark.use_local_model) if benchmark.use_local_model is not None else False
+            api_url = benchmark.api_url
             
             # Get range settings from benchmark
             chunk_size_min = benchmark.chunk_size_min or 256
@@ -1071,6 +1130,7 @@ async def create_run_with_document(
             result = run_embedding_benchmark(
                 text=text,
                 model_name=model_name,
+                use_local_model=use_local_model,
                 find_optimal=True,
                 chunk_size_range=(chunk_size_min, chunk_size_max, chunk_size_step),
                 overlap_pct_range=(overlap_pct_min, overlap_pct_max, overlap_pct_step),
@@ -1079,7 +1139,8 @@ async def create_run_with_document(
                 dedup_strategy=dedup_strategy,
                 dedup_threshold=dedup_threshold,
                 store_embeddings=True,
-                chroma_collection_name=collection_name
+                chroma_collection_name=collection_name,
+                api_url=api_url
             )
             
             # Update run with results

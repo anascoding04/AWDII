@@ -85,6 +85,7 @@ class Benchmark(Base):
     overlap_pct_step = Column(Integer, nullable=True, default=10)  # Step size for percentage
     model_name = Column(String(500), nullable=True)
     use_local_model = Column(Integer, nullable=True, default=0)  # 1=True, 0=False - use local model
+    api_url = Column(String(500), nullable=True)  # API URL for local providers (e.g., http://localhost:11434 for Ollama)
     normalize_embeddings = Column(Integer, nullable=True, default=1)  # 1=True, 0=False
     enable_deduplication = Column(Integer, nullable=True, default=0)  # 1=True, 0=False
     dedup_strategy = Column(String(50), nullable=True, default='exact')  # exact, fuzzy, embedding
@@ -106,6 +107,7 @@ class Benchmark(Base):
     # LLM Configuration Fields
     llm_model_provider = Column(String(100), nullable=True)  # openai, anthropic, local
     llm_model_name = Column(String(500), nullable=True)  # gpt-4, claude-3-opus, etc.
+    llm_api_url = Column(String(500), nullable=True)  # API URL for local providers (e.g., http://localhost:11434 for Ollama)
     llm_temperature_min = Column(Float, nullable=True)  # Minimum temperature (0.0-2.0)
     llm_temperature_max = Column(Float, nullable=True)  # Maximum temperature (0.0-2.0)
     llm_temperature_step = Column(Float, nullable=True)  # Temperature step size

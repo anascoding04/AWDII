@@ -28,6 +28,7 @@ const EmbeddingOptimization = () => {
   const [savedModel, setSavedModel] = useState('');
   const [savingModel, setSavingModel] = useState(false);
   const [useLocalModel, setUseLocalModel] = useState(false);
+  const [apiUrl, setApiUrl] = useState('http://localhost:11434');
   
   // Run state
   const [uploading, setUploading] = useState(false);
@@ -50,8 +51,13 @@ const EmbeddingOptimization = () => {
         setHuggingFaceModel(response.data.model_name);
         setSavedModel(response.data.model_name);
       }
-      if (response.data.use_local_model !== null && response.data.use_local_model !== undefined) {
-        setUseLocalModel(response.data.use_local_model);
+      // Always set use_local_model, even if false (0)
+      setUseLocalModel(response.data.use_local_model === true || response.data.use_local_model === 1);
+      if (response.data.api_url) {
+        setApiUrl(response.data.api_url);
+      } else {
+        // Reset to default if not set
+        setApiUrl('http://localhost:11434');
       }
       // Load chunk size range settings
       if (response.data.chunk_size_min) setChunkSizeMin(response.data.chunk_size_min);
@@ -145,7 +151,7 @@ const EmbeddingOptimization = () => {
   const handleSaveConfiguration = async (e) => {
     e.preventDefault();
     if (!huggingFaceModel.trim()) {
-      setError('Please enter a model name');
+      setError(useLocalModel ? 'Please enter an Ollama model name' : 'Please enter a model name');
       return;
     }
 
@@ -168,9 +174,10 @@ const EmbeddingOptimization = () => {
       // Ensure dedup_threshold is between 0.0 and 1.0
       const thresholdValue = dedupThreshold > 1 ? dedupThreshold / 100.0 : dedupThreshold;
       
-      await benchmarkAPI.update(id, {
+      const updateData = {
         model_name: huggingFaceModel,
         use_local_model: useLocalModel,
+        api_url: apiUrl,
         chunk_size_min: parseInt(chunkSizeMin) || 256,
         chunk_size_max: parseInt(chunkSizeMax) || 1024,
         chunk_size_step: parseInt(chunkSizeStep) || 256,
@@ -181,12 +188,14 @@ const EmbeddingOptimization = () => {
         enable_deduplication: enableDeduplication,
         dedup_strategy: dedupStrategy,
         dedup_threshold: parseFloat(thresholdValue.toFixed(2))
-      });
+      };
+      
+      await benchmarkAPI.update(id, updateData);
       
       setSavedModel(huggingFaceModel);
       setSuccess('Configuration saved successfully!');
       
-      // Refresh benchmark data
+      // Refresh benchmark data to ensure UI reflects saved state
       await fetchBenchmark();
     } catch (err) {
       console.error('Full error object:', err);
@@ -290,21 +299,7 @@ const EmbeddingOptimization = () => {
                 Model Configuration
               </h2>
               <div className="space-y-4">
-                <div>
-                  <label htmlFor="huggingFaceModel" className="block text-sm font-medium text-gray-700 mb-1">
-                    Hugging Face Model
-                  </label>
-                  <input
-                    type="text"
-                    id="huggingFaceModel"
-                    value={huggingFaceModel}
-                    onChange={(e) => setHuggingFaceModel(e.target.value)}
-                    placeholder="e.g., sentence-transformers/all-MiniLM-L6-v2"
-                    className="input w-full"
-                  />
-                  <p className="text-xs text-gray-500 mt-1">Enter the name of a model from Hugging Face.</p>
-                </div>
-                <div className="flex items-center">
+                <div className="flex items-center mb-2">
                   <input
                     id="useLocalModel"
                     type="checkbox"
@@ -313,9 +308,43 @@ const EmbeddingOptimization = () => {
                     className="h-4 w-4 text-primary-600 border-gray-300 rounded focus:ring-primary-500"
                   />
                   <label htmlFor="useLocalModel" className="ml-2 block text-sm text-gray-900">
-                    Use Local Model
+                    Use Local Model (Ollama)
                   </label>
                 </div>
+                <div>
+                  <label htmlFor="huggingFaceModel" className="block text-sm font-medium text-gray-700 mb-1">
+                    {useLocalModel ? 'Ollama Model Name' : 'Hugging Face Model'}
+                  </label>
+                  <input
+                    type="text"
+                    id="huggingFaceModel"
+                    value={huggingFaceModel}
+                    onChange={(e) => setHuggingFaceModel(e.target.value)}
+                    placeholder={useLocalModel ? 'e.g., llama3.2, mistral, gemma2, nomic-embed-text' : 'e.g., sentence-transformers/all-MiniLM-L6-v2'}
+                    className="input w-full"
+                  />
+                  <p className="text-xs text-gray-500 mt-1">
+                    {useLocalModel 
+                      ? 'Enter the name of an Ollama embedding model (e.g., nomic-embed-text, mxbai-embed-large). Make sure the model is installed with: ollama pull <model-name>'
+                      : 'Enter the name of a model from Hugging Face.'}
+                  </p>
+                </div>
+                {useLocalModel && (
+                  <div className="mb-2">
+                    <label htmlFor="apiUrl" className="block text-sm font-medium text-gray-700 mb-1">
+                      Ollama API URL
+                    </label>
+                    <input
+                      type="text"
+                      id="apiUrl"
+                      value={apiUrl}
+                      onChange={e => setApiUrl(e.target.value)}
+                      placeholder="http://localhost:11434"
+                      className="input w-full"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">Set the API URL for your local Ollama server.</p>
+                  </div>
+                )}
               </div>
             </div>
 

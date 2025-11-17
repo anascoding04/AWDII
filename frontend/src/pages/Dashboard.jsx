@@ -7,17 +7,47 @@ const Dashboard = () => {
   const navigate = useNavigate();
   const [benchmarks, setBenchmarks] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   useEffect(() => {
+    // Check if user is logged in
+    const token = localStorage.getItem('access_token');
+    if (!token) {
+      console.log('No access token found, redirecting to login');
+      navigate('/login');
+      return;
+    }
     fetchBenchmarks();
   }, []);
 
   const fetchBenchmarks = async () => {
     try {
+      console.log('Fetching benchmarks from:', import.meta.env.VITE_API_URL || 'http://localhost:8000');
       const response = await benchmarkAPI.getAll();
+      console.log('Benchmarks loaded:', response.data);
       setBenchmarks(response.data);
+      setError(null);
     } catch (err) {
       console.error('Failed to load benchmarks:', err);
+      console.error('Error details:', {
+        message: err.message,
+        code: err.code,
+        response: err.response,
+        isNetworkError: err.isNetworkError
+      });
+      
+      let errorMessage = 'Failed to load benchmarks';
+      if (err.isNetworkError || !err.response) {
+        errorMessage = `Network Error - Unable to connect to the server at ${import.meta.env.VITE_API_URL || 'http://localhost:8000'}. Please check if the backend is running.`;
+      } else if (err.response?.data?.detail) {
+        errorMessage = err.response.data.detail;
+      } else if (err.message) {
+        errorMessage = err.message;
+      }
+      
+      setError(errorMessage);
+      // Set empty array so loading stops even on error
+      setBenchmarks([]);
     } finally {
       setLoading(false);
     }
@@ -33,6 +63,29 @@ const Dashboard = () => {
         <div className="text-center">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto"></div>
           <p className="mt-4 text-gray-600">Loading dashboard...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <div className="text-center max-w-md">
+          <div className="bg-red-50 border border-red-200 rounded-lg p-6">
+            <h2 className="text-xl font-semibold text-red-800 mb-2">Error Loading Dashboard</h2>
+            <p className="text-red-600 mb-4">{error}</p>
+            <button
+              onClick={() => {
+                setLoading(true);
+                setError(null);
+                fetchBenchmarks();
+              }}
+              className="bg-red-600 text-white px-4 py-2 rounded-lg hover:bg-red-700 transition"
+            >
+              Retry
+            </button>
+          </div>
         </div>
       </div>
     );

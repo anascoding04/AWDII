@@ -33,7 +33,8 @@ class LLMBenchmarkRunner:
         top_p: float = 1.0,
         max_tokens: int = 500,
         frequency_penalty: float = 0.0,
-        presence_penalty: float = 0.0
+        presence_penalty: float = 0.0,
+        api_url: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Generate a response from an LLM.
@@ -48,6 +49,7 @@ class LLMBenchmarkRunner:
             max_tokens: Maximum tokens in response
             frequency_penalty: Frequency penalty (-2.0 to 2.0)
             presence_penalty: Presence penalty (-2.0 to 2.0)
+            api_url: Optional API URL for local providers (overrides OLLAMA_URL env var)
         
         Returns:
             Dict with 'response', 'latency_ms', 'tokens_used'
@@ -194,8 +196,8 @@ class LLMBenchmarkRunner:
                 # Support for local LLM servers (Ollama, LM Studio, etc.)
                 import requests
                 
-                # Default to Ollama endpoint
-                ollama_url = os.getenv("OLLAMA_URL", "http://localhost:11434")
+                # Use provided URL, or env var, or default to Ollama
+                ollama_url = api_url or os.getenv("OLLAMA_URL", "http://localhost:11434")
                 
                 # Construct prompt
                 full_prompt = f"{system_prompt}\n\n{user_prompt}"
@@ -311,7 +313,8 @@ class LLMBenchmarkRunner:
         top_p: float = 1.0,
         max_tokens: int = 500,
         frequency_penalty: float = 0.0,
-        presence_penalty: float = 0.0
+        presence_penalty: float = 0.0,
+        api_url: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Evaluate LLM on multiple choice questions.
@@ -326,6 +329,9 @@ class LLMBenchmarkRunner:
             temperature: Sampling temperature
             top_p: Nucleus sampling
             max_tokens: Max response tokens
+            frequency_penalty: Frequency penalty
+            presence_penalty: Presence penalty
+            api_url: Optional API URL for local providers
             frequency_penalty: Frequency penalty
             presence_penalty: Presence penalty
         
@@ -365,7 +371,8 @@ class LLMBenchmarkRunner:
                 top_p=top_p,
                 max_tokens=max_tokens,
                 frequency_penalty=frequency_penalty,
-                presence_penalty=presence_penalty
+                presence_penalty=presence_penalty,
+                api_url=api_url
             )
             
             # Extract answer choice
@@ -456,7 +463,8 @@ class LLMBenchmarkRunner:
         top_p_values: List[float],
         max_tokens: int = 500,
         frequency_penalty: float = 0.0,
-        presence_penalty: float = 0.0
+        presence_penalty: float = 0.0,
+        api_url: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Run full LLM benchmark across parameter grid.
@@ -471,6 +479,9 @@ class LLMBenchmarkRunner:
             temperature_values: List of temperature values to test
             top_p_values: List of top-p values to test
             max_tokens: Max tokens
+            frequency_penalty: Frequency penalty
+            presence_penalty: Presence penalty
+            api_url: Optional API URL for local providers
             frequency_penalty: Frequency penalty
             presence_penalty: Presence penalty
         
@@ -505,7 +516,8 @@ class LLMBenchmarkRunner:
                         top_p=top_p,
                         max_tokens=max_tokens,
                         frequency_penalty=frequency_penalty,
-                        presence_penalty=presence_penalty
+                        presence_penalty=presence_penalty,
+                        api_url=api_url
                     )
                     
                     result["config"] = {

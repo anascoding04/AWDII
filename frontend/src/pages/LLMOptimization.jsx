@@ -21,6 +21,7 @@ export default function LLMOptimization() {
   // LLM Configuration State
   const [provider, setProvider] = useState('huggingface');
   const [modelName, setModelName] = useState('microsoft/phi-2');
+  const [apiUrl, setApiUrl] = useState('http://localhost:11434');
   const [temperatureMin, setTemperatureMin] = useState(0.7);
   const [temperatureMax, setTemperatureMax] = useState(0.7);
   const [temperatureStep, setTemperatureStep] = useState(0.1);
@@ -59,6 +60,7 @@ export default function LLMOptimization() {
       // Load existing LLM config if available
       if (data.llm_model_provider) setProvider(data.llm_model_provider);
       if (data.llm_model_name) setModelName(data.llm_model_name);
+      if (data.llm_api_url) setApiUrl(data.llm_api_url);
       if (data.llm_temperature_min !== null) setTemperatureMin(data.llm_temperature_min);
       if (data.llm_temperature_max !== null) setTemperatureMax(data.llm_temperature_max);
       if (data.llm_temperature_step !== null) setTemperatureStep(data.llm_temperature_step);
@@ -106,6 +108,7 @@ export default function LLMOptimization() {
       await axios.put(`/benchmarks/${id}`, {
         llm_model_provider: provider,
         llm_model_name: modelName,
+        llm_api_url: apiUrl,
         llm_temperature_min: temperatureMin,
         llm_temperature_max: temperatureMax,
         llm_temperature_step: temperatureStep,
@@ -289,9 +292,28 @@ export default function LLMOptimization() {
                 />
                 <p className="mt-1 text-xs text-gray-500">
                   {provider === 'huggingface' && 'Examples: mistralai/Mistral-7B-Instruct-v0.2 (7B), google/flan-t5-base (250M), TinyLlama/TinyLlama-1.1B-Chat-v1.0 (1.1B)'}
-                  {provider === 'local' && 'Ollama model name (e.g., llama3.2, mistral, gemma2). Set OLLAMA_URL in backend/.env if not using default http://localhost:11434'}
+                  {provider === 'local' && 'Ollama model name (e.g., llama3.2, mistral, gemma2)'}
                 </p>
               </div>
+
+              {/* API URL for local provider */}
+              {provider === 'local' && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    API URL
+                  </label>
+                  <input
+                    type="text"
+                    value={apiUrl}
+                    onChange={(e) => setApiUrl(e.target.value)}
+                    placeholder="http://localhost:11434"
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+                  />
+                  <p className="mt-1 text-xs text-gray-500">
+                    Ollama or LM Studio API endpoint (default: http://localhost:11434)
+                  </p>
+                </div>
+              )}
 
               {/* Temperature Range */}
               <div className="grid grid-cols-3 gap-4">

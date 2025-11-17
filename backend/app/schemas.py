@@ -110,6 +110,7 @@ class BenchmarkUpdate(BaseModel):
     overlap_pct_step: Optional[int] = Field(None, ge=1, le=50)
     model_name: Optional[str] = Field(None, max_length=500)
     use_local_model: Optional[bool] = None
+    api_url: Optional[str] = Field(None, max_length=500)
     normalize_embeddings: Optional[bool] = None
     enable_deduplication: Optional[bool] = None
     dedup_strategy: Optional[Literal["exact", "fuzzy", "embedding"]] = None
@@ -131,6 +132,7 @@ class BenchmarkUpdate(BaseModel):
     # LLM configuration fields
     llm_model_provider: Optional[str] = Field(None, max_length=100)
     llm_model_name: Optional[str] = Field(None, max_length=500)
+    llm_api_url: Optional[str] = Field(None, max_length=500)
     llm_temperature_min: Optional[float] = Field(None, ge=0.0, le=2.0)
     llm_temperature_max: Optional[float] = Field(None, ge=0.0, le=2.0)
     llm_temperature_step: Optional[float] = Field(None, ge=0.01, le=1.0)
@@ -162,6 +164,7 @@ class BenchmarkRead(BaseModel):
     overlap_pct_step: Optional[int] = None
     model_name: Optional[str] = None
     use_local_model: Optional[bool] = None
+    api_url: Optional[str] = None
     normalize_embeddings: Optional[bool] = None
     enable_deduplication: Optional[bool] = None
     dedup_strategy: Optional[str] = None
@@ -183,6 +186,7 @@ class BenchmarkRead(BaseModel):
     # LLM configuration fields
     llm_model_provider: Optional[str] = None
     llm_model_name: Optional[str] = None
+    llm_api_url: Optional[str] = None
     llm_temperature_min: Optional[float] = None
     llm_temperature_max: Optional[float] = None
     llm_temperature_step: Optional[float] = None
