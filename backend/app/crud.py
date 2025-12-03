@@ -438,6 +438,10 @@ def update_benchmark_config(db: Session, benchmark_id: int, update: schemas.Benc
         db_benchmark.linked_embedding_benchmark_id = update.linked_embedding_benchmark_id
     if update.test_questions is not None:
         db_benchmark.test_questions = update.test_questions
+    if update.ragas_model is not None:
+        db_benchmark.ragas_model = update.ragas_model
+    if update.ragas_num_questions is not None:
+        db_benchmark.ragas_num_questions = update.ragas_num_questions
     
     # LLM configuration updates
     if update.llm_model_provider is not None:

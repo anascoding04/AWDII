@@ -27,8 +27,8 @@ export const benchmarkAPI = {
     apiClient.get(`/benchmarks/${benchmarkId}/runs/latest`),
   createLinkedRun: (benchmarkId) =>
     apiClient.post(`/benchmarks/${benchmarkId}/runs/linked`),
-  getEmbeddingBenchmarksWithEmbeddings: () =>
-    apiClient.get('/benchmarks/embedding/list-with-embeddings'),
+  getRetrievalBenchmarksWithEmbeddings: () =>
+    apiClient.get('/benchmarks/retrieval/list-with-embeddings'),
 };
 
 // Chat endpoint

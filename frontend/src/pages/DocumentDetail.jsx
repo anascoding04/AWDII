@@ -68,7 +68,6 @@ const DocumentDetail = () => {
   };
 
   const groupedBenchmarks = {
-    embedding: benchmarks.filter(b => b.benchmark_type === 'embedding'),
     retrieval: benchmarks.filter(b => b.benchmark_type === 'retrieval'),
     llm: benchmarks.filter(b => b.benchmark_type === 'llm'),
   };
@@ -144,17 +143,7 @@ const DocumentDetail = () => {
       {/* Create Benchmark Section */}
       <div className="mb-8">
         <h2 className="text-xl font-semibold mb-4 text-gray-800">Create New Benchmark</h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div
-            onClick={() => handleCreateBenchmark('embedding')}
-            className="group card p-6 text-center cursor-pointer hover:shadow-xl hover:-translate-y-1 transition-all duration-300"
-          >
-            <div className="w-16 h-16 rounded-xl bg-blue-100 flex items-center justify-center mx-auto">
-              <Dna className="w-8 h-8 text-blue-600" />
-            </div>
-            <h3 className="text-lg font-semibold mt-4 text-gray-800">Embedding</h3>
-            <p className="text-sm text-gray-500 mt-1">Test embedding model performance.</p>
-          </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div
             onClick={() => handleCreateBenchmark('retrieval')}
             className="group card p-6 text-center cursor-pointer hover:shadow-xl hover:-translate-y-1 transition-all duration-300"
@@ -163,7 +152,7 @@ const DocumentDetail = () => {
               <Search className="w-8 h-8 text-green-600" />
             </div>
             <h3 className="text-lg font-semibold mt-4 text-gray-800">Retrieval</h3>
-            <p className="text-sm text-gray-500 mt-1">Evaluate retrieval system accuracy.</p>
+            <p className="text-sm text-gray-500 mt-1">Optimize chunking, retrieval parameters, and evaluate accuracy.</p>
           </div>
           <div
             onClick={() => handleCreateBenchmark('llm')}
@@ -184,25 +173,27 @@ const DocumentDetail = () => {
           <h2 className="text-xl font-semibold text-gray-800">Associated Benchmarks</h2>
         )}
         
-        {/* Embedding Benchmarks */}
-        {groupedBenchmarks.embedding.length > 0 && (
-          <div>
-            <h3 className="text-lg font-semibold mb-3 flex items-center gap-2 text-gray-700"><Dna className="w-5 h-5 text-blue-600" />Embedding Benchmarks</h3>
+        {/* Legacy Embedding Benchmarks (Deprecated) */}
+        {groupedBenchmarks.embedding && groupedBenchmarks.embedding.length > 0 && (
+          <div className="opacity-60">
+            <h3 className="text-lg font-semibold mb-3 flex items-center gap-2 text-gray-500">
+              <Dna className="w-5 h-5 text-gray-400" />
+              Embedding Benchmarks (Deprecated)
+            </h3>
             <div className="space-y-3">
               {groupedBenchmarks.embedding.map((benchmark) => (
-                <Link
+                <div
                   key={benchmark.id}
-                  to={`/benchmarks/${benchmark.id}/embedding-optimization`}
-                  className="card flex items-center justify-between p-4 hover:shadow-md transition-shadow"
+                  className="card flex items-center justify-between p-4 bg-gray-50 border-gray-200"
                 >
                   <div>
-                    <h4 className="font-semibold text-gray-800">{benchmark.name}</h4>
-                    <p className="text-sm text-gray-500">
-                      Created on {new Date(benchmark.created_at).toLocaleDateString()}
+                    <h4 className="font-semibold text-gray-600">{benchmark.name}</h4>
+                    <p className="text-sm text-gray-400">
+                      Created on {new Date(benchmark.created_at).toLocaleDateString()} • Deprecated
                     </p>
                   </div>
-                  <div className="text-sm text-gray-500">View Details &rarr;</div>
-                </Link>
+                  <div className="text-sm text-gray-400">View Only</div>
+                </div>
               ))}
             </div>
           </div>

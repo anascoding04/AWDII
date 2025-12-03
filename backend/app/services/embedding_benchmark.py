@@ -56,12 +56,35 @@ class EmbeddingBenchmarkRunner:
         self.model_manager = ModelManager()
         self.chunking_tokenizer = None  # Cached tokenizer for chunking when using Ollama
         
+        # Detect Ollama model names (contain ':')
+        is_ollama_model = ':' in self.model_name
+        
         # Only load model if NOT using Ollama API
         # When use_local_model=True and api_url is provided, use Ollama API instead
-        print(f"DEBUG: EmbeddingBenchmarkRunner init - use_local_model={use_local_model}, api_url={api_url}, model_name={model_name}")
-        if use_local_model and api_url:
+        # Also treat models with ':' as Ollama models
+        print(f"DEBUG: EmbeddingBenchmarkRunner init - use_local_model={use_local_model}, api_url={api_url}, model_name={self.model_name}, is_ollama={is_ollama_model}")
+        
+        if is_ollama_model and not api_url:
+            raise ValueError(
+                f"Model name '{self.model_name}' appears to be an Ollama model (contains ':'). "
+                f"Ollama models require an 'api_url' to be provided. "
+                f"Please set 'api_url' (e.g., 'http://localhost:11434') and 'use_local_model=True' to use Ollama models."
+            )
+        
+        # Determine if we should use Ollama API
+        should_use_ollama = (use_local_model and api_url) or is_ollama_model
+        print(f"DEBUG: should_use_ollama={should_use_ollama} (use_local_model={use_local_model}, api_url={bool(api_url)}, is_ollama={is_ollama_model})")
+        
+        if should_use_ollama:
             # Using Ollama API - don't load model, will use API calls
-            print(f"Using Ollama API at {api_url} with model: {model_name}")
+            if is_ollama_model and not api_url:
+                # This should have been caught above, but just in case
+                api_url = "http://localhost:11434"  # Default Ollama URL
+                print(f"WARNING: Using default Ollama URL: {api_url}")
+            # Ensure api_url is set for Ollama models
+            if is_ollama_model and api_url:
+                self.api_url = api_url  # Make sure it's set
+            print(f"Using Ollama API at {self.api_url} with model: {self.model_name}")
             # Pre-load a lightweight tokenizer for chunking
             try:
                 from transformers import AutoTokenizer

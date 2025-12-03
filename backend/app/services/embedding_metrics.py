@@ -2,12 +2,13 @@
 Embedding Quality Metrics Computation Module
 
 Computes normalized embedding quality scores (0-1 range, higher = better):
-- coverage_score: Measures how well embeddings cover the semantic space
-- redundancy_score: Measures lack of redundant/duplicate embeddings
-- compactness_score: Measures balanced clustering (not too tight, not too sparse)
-- separability_score: Measures clear separation between different concepts
-- stability_score: Measures consistency of embeddings for similar inputs
+- redundancy_score: Measures lack of redundant/duplicate embeddings (useful)
+- separability_score: Measures clear separation between different concepts (if labels available)
+- stability_score: Measures consistency of embeddings for similar inputs (if perturbations available)
 - geometry_score: Measures healthy geometric properties of the embedding space
+
+Note: Removed coverage_score and compactness_score as they were not well-validated
+and didn't correlate well with downstream performance.
 """
 import numpy as np
 from typing import List, Dict
@@ -15,43 +16,6 @@ from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.decomposition import PCA
 from scipy.spatial.distance import pdist, squareform
 from scipy.stats import entropy
-
-
-def compute_coverage_score(embeddings: np.ndarray) -> float:
-    """
-    Compute coverage score: How well embeddings span the available space.
-    
-    Uses PCA explained variance ratio to measure how much of the space is used.
-    Higher score means better coverage of semantic space.
-    
-    Args:
-        embeddings: Array of shape (n_samples, n_features)
-        
-    Returns:
-        Normalized score between 0 and 1
-    """
-    if len(embeddings) < 2:
-        return 0.0
-    
-    try:
-        # Use PCA to measure variance coverage
-        n_components = min(len(embeddings), embeddings.shape[1], 50)
-        pca = PCA(n_components=n_components)
-        pca.fit(embeddings)
-        
-        # Sum of explained variance ratios indicates space coverage
-        # Normalize by expected coverage for random embeddings
-        coverage = np.sum(pca.explained_variance_ratio_)
-        
-        # For high-dimensional spaces, we expect less coverage
-        # Normalize by theoretical maximum
-        expected_max = min(1.0, n_components / embeddings.shape[1])
-        normalized_coverage = coverage / expected_max if expected_max > 0 else 0.0
-        
-        return float(np.clip(normalized_coverage, 0.0, 1.0))
-    except Exception as e:
-        print(f"Error computing coverage score: {e}")
-        return 0.0
 
 
 def compute_redundancy_score(embeddings: np.ndarray, threshold: float = 0.95) -> float:
@@ -89,50 +53,6 @@ def compute_redundancy_score(embeddings: np.ndarray, threshold: float = 0.95) ->
         return float(1.0 - redundancy_ratio)
     except Exception as e:
         print(f"Error computing redundancy score: {e}")
-        return 0.5
-
-
-def compute_compactness_score(embeddings: np.ndarray) -> float:
-    """
-    Compute compactness score: Measures balanced clustering.
-    
-    Too tight clustering = overfitting, too sparse = poor learning.
-    Uses coefficient of variation of pairwise distances.
-    
-    Args:
-        embeddings: Array of shape (n_samples, n_features)
-        
-    Returns:
-        Normalized score between 0 and 1
-    """
-    if len(embeddings) < 2:
-        return 0.5  # Neutral score for single embedding
-    
-    try:
-        # Compute pairwise distances
-        distances = pdist(embeddings, metric='cosine')
-        
-        if len(distances) == 0:
-            return 0.5
-        
-        mean_dist = np.mean(distances)
-        std_dist = np.std(distances)
-        
-        # Coefficient of variation (lower = more compact)
-        cv = std_dist / mean_dist if mean_dist > 0 else 0.0
-        
-        # Ideal CV is around 0.3-0.7 (balanced)
-        # Score is highest when CV is in this range
-        if cv < 0.3:
-            score = cv / 0.3  # Too compact
-        elif cv > 0.7:
-            score = max(0.0, 1.0 - (cv - 0.7) / 0.5)  # Too sparse
-        else:
-            score = 1.0  # Ideal range
-        
-        return float(np.clip(score, 0.0, 1.0))
-    except Exception as e:
-        print(f"Error computing compactness score: {e}")
         return 0.5
 
 
@@ -359,21 +279,68 @@ def compute_all_metrics(
     Returns:
         Dictionary with all metric scores (0-1 range)
     """
-    return {
-        'coverage_score': compute_coverage_score(embeddings),
+    metrics = {
         'redundancy_score': compute_redundancy_score(embeddings, threshold=redundancy_threshold),
-        'compactness_score': compute_compactness_score(embeddings),
-        'separability_score': compute_separability_score(embeddings, labels),
-        'stability_score': compute_stability_score(embeddings, perturbations),
         'geometry_score': compute_geometry_score(embeddings)
     }
+    
+    # Only compute separability if labels are available
+    if labels is not None:
+        metrics['separability_score'] = compute_separability_score(embeddings, labels)
+    else:
+        metrics['separability_score'] = 0.5  # Neutral score when no labels
+    
+    # Only compute stability if perturbations are available
+    if perturbations is not None:
+        metrics['stability_score'] = compute_stability_score(embeddings, perturbations)
+    else:
+        metrics['stability_score'] = 0.5  # Neutral score when no perturbations
+    
+    return metrics
+
+
+def compute_correlation_with_retrieval(
+    embedding_metrics: Dict[str, float],
+    retrieval_quality_score: float
+) -> Dict[str, float]:
+    """
+    Compute correlation between embedding metrics and downstream retrieval performance.
+    
+    This helps validate which embedding metrics actually predict retrieval quality.
+    
+    Args:
+        embedding_metrics: Dictionary of embedding metric scores (0-1 range)
+        retrieval_quality_score: Retrieval quality score (0-100 range)
+        
+    Returns:
+        Dictionary with correlation insights (for single data point, returns normalized scores)
+    """
+    # Normalize retrieval score to 0-1 range for comparison
+    normalized_retrieval = retrieval_quality_score / 100.0
+    
+    # Compute how well each embedding metric aligns with retrieval performance
+    # For a single data point, we compute the absolute difference
+    correlations = {}
+    for metric_name, metric_value in embedding_metrics.items():
+        # Lower difference = better correlation
+        difference = abs(metric_value - normalized_retrieval)
+        # Convert to correlation-like score (1.0 = perfect match, 0.0 = no match)
+        correlation_score = max(0.0, 1.0 - difference)
+        correlations[f"{metric_name}_alignment"] = correlation_score
+    
+    return correlations
 
 
 def aggregate_embedding_quality_score(metrics: Dict[str, float]) -> float:
     """
     Aggregate individual metrics into a single embedding quality score.
     
-    Uses equal weighting (mean) of all six normalized metrics.
+    Uses weighted average of validated metrics:
+    - redundancy_score: 2.0 (most important - directly impacts retrieval)
+    - geometry_score: 1.5 (important - checks for degenerate cases)
+    - separability_score: 1.0 (if available, otherwise neutral)
+    - stability_score: 0.5 (if available, otherwise neutral)
+    
     Returns score in 0-100 range for storage.
     
     Args:
@@ -382,17 +349,31 @@ def aggregate_embedding_quality_score(metrics: Dict[str, float]) -> float:
     Returns:
         Aggregated score in 0-100 range
     """
-    metric_values = [
-        metrics.get('coverage_score', 0.0),
-        metrics.get('redundancy_score', 0.0),
-        metrics.get('compactness_score', 0.0),
-        metrics.get('separability_score', 0.0),
-        metrics.get('stability_score', 0.0),
-        metrics.get('geometry_score', 0.0)
-    ]
+    # Core metrics (always computed)
+    weights = {
+        'redundancy_score': 2.0,
+        'geometry_score': 1.5
+    }
     
-    # Mean of all metrics (0-1 range)
-    mean_score = np.mean(metric_values)
+    # Optional metrics (may be neutral if not available)
+    optional_weights = {
+        'separability_score': 1.0,
+        'stability_score': 0.5
+    }
+    
+    # Only include optional metrics if they're not neutral (0.5)
+    for metric, weight in optional_weights.items():
+        value = metrics.get(metric, 0.5)
+        if value != 0.5:  # Not the neutral/default value
+            weights[metric] = weight
+    
+    # Compute weighted average
+    total_weight = sum(weights.values())
+    if total_weight == 0:
+        return 0.0
+    
+    weighted_sum = sum(metrics.get(metric, 0.0) * weight for metric, weight in weights.items())
+    mean_score = weighted_sum / total_weight
     
     # Convert to 0-100 range
     return float(mean_score * 100)

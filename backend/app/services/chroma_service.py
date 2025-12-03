@@ -104,7 +104,8 @@ class ChromaService:
             True if successful, False otherwise
         """
         try:
-            collection = self.client.get_collection(name=collection_name)
+            # Get or create collection (will create if doesn't exist)
+            collection = self.client.get_or_create_collection(name=collection_name)
             
             # Prepare data
             n_chunks = len(chunks)

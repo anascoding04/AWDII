@@ -5,7 +5,7 @@ import {
   Search, Target, Award, TrendingUp, Zap, Link2, RefreshCw, 
   CheckCircle, XCircle, AlertCircle, Lightbulb, FileText, Laptop,
   BookOpen, Trash2, Plus, Upload, Lock, Save, Play, FileJson,
-  ChevronDown, ChevronUp
+  ChevronDown, ChevronUp, BarChart
 } from 'lucide-react';
 
 export default function RetrievalOptimization() {
@@ -17,6 +17,14 @@ export default function RetrievalOptimization() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   
+  // Chunking configuration state
+  const [chunkSizeMin, setChunkSizeMin] = useState(256);
+  const [chunkSizeMax, setChunkSizeMax] = useState(1024);
+  const [chunkSizeStep, setChunkSizeStep] = useState(256);
+  const [overlapPctMin, setOverlapPctMin] = useState(0);
+  const [overlapPctMax, setOverlapPctMax] = useState(20);
+  const [overlapPctStep, setOverlapPctStep] = useState(10);
+  
   // Retrieval configuration state
   const [topKMin, setTopKMin] = useState(5);
   const [topKMax, setTopKMax] = useState(20);
@@ -24,9 +32,10 @@ export default function RetrievalOptimization() {
   const [similarityMetric, setSimilarityMetric] = useState('cosine');
   const [vectorStoreBackend, setVectorStoreBackend] = useState('faiss');
   
-  // Embedding benchmark linking (REQUIRED for retrieval)
-  const [availableEmbeddingBenchmarks, setAvailableEmbeddingBenchmarks] = useState([]);
-  const [linkedEmbeddingBenchmarkId, setLinkedEmbeddingBenchmarkId] = useState(null);
+  // Model configuration
+  const [retrieverModel, setRetrieverModel] = useState('sentence-transformers/all-MiniLM-L6-v2');
+  const [ragasNumQuestions, setRagasNumQuestions] = useState(10);
+  const [useRagasForQA, setUseRagasForQA] = useState(true); // Toggle between RAGAS and custom questions
   
   // Test questions state
   const [testQuestions, setTestQuestions] = useState([]);
@@ -41,11 +50,11 @@ export default function RetrievalOptimization() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [runResult, setRunResult] = useState(null);
   const [expandedConfigs, setExpandedConfigs] = useState({});
+  const [expandedQueries, setExpandedQueries] = useState({});
 
   useEffect(() => {
     fetchBenchmark();
     fetchLatestRun();
-    fetchAvailableEmbeddingBenchmarks();
   }, [id]);
 
   const fetchLatestRun = async () => {
@@ -57,14 +66,6 @@ export default function RetrievalOptimization() {
     }
   };
 
-  const fetchAvailableEmbeddingBenchmarks = async () => {
-    try {
-      const response = await benchmarkAPI.getEmbeddingBenchmarksWithEmbeddings();
-      setAvailableEmbeddingBenchmarks(response.data);
-    } catch (err) {
-      console.error('Failed to fetch embedding benchmarks:', err);
-    }
-  };
 
   const fetchBenchmark = async () => {
     try {
@@ -79,24 +80,47 @@ export default function RetrievalOptimization() {
       }
       setBenchmark(data);
       
-      // Load existing configuration if available
+      // Load existing chunking configuration if available
+      if (data.chunk_size_min !== null) setChunkSizeMin(data.chunk_size_min);
+      if (data.chunk_size_max !== null) setChunkSizeMax(data.chunk_size_max);
+      if (data.chunk_size_step !== null) setChunkSizeStep(data.chunk_size_step);
+      if (data.overlap_pct_min !== null) setOverlapPctMin(data.overlap_pct_min);
+      if (data.overlap_pct_max !== null) setOverlapPctMax(data.overlap_pct_max);
+      if (data.overlap_pct_step !== null) setOverlapPctStep(data.overlap_pct_step);
+      
+      // Load existing retrieval configuration if available
       if (data.top_k_min !== null) setTopKMin(data.top_k_min);
       if (data.top_k_max !== null) setTopKMax(data.top_k_max);
       if (data.top_k_step !== null) setTopKStep(data.top_k_step);
       if (data.similarity_metric) setSimilarityMetric(data.similarity_metric);
       if (data.vector_store_backend) setVectorStoreBackend(data.vector_store_backend);
-      if (data.linked_embedding_benchmark_id) {
-        setLinkedEmbeddingBenchmarkId(data.linked_embedding_benchmark_id);
+      if (data.retriever_model || data.model_name) {
+        setRetrieverModel(data.retriever_model || data.model_name);
       }
       
-      // Load test questions if available
+      // Load RAGAS configuration
+      if (data.ragas_num_questions !== null && data.ragas_num_questions !== undefined) {
+        setRagasNumQuestions(data.ragas_num_questions);
+      }
+      
+      // Determine if using RAGAS or custom questions
+      // If test_questions exists and has content, user is using custom questions
       if (data.test_questions) {
         try {
           const parsed = JSON.parse(data.test_questions);
-          setTestQuestions(parsed);
+          if (parsed && parsed.length > 0) {
+            setUseRagasForQA(false);
+            setTestQuestions(parsed);
+          } else {
+            setUseRagasForQA(true);
+            setTestQuestions([]);
+          }
         } catch (err) {
           console.error('Failed to parse test questions:', err);
+          setUseRagasForQA(true);
         }
+      } else {
+        setUseRagasForQA(true);
       }
       
       setError('');
@@ -176,15 +200,22 @@ export default function RetrievalOptimization() {
       setSuccess('');
       
       const updateData = {
+        chunk_size_min: chunkSizeMin,
+        chunk_size_max: chunkSizeMax,
+        chunk_size_step: chunkSizeStep,
+        overlap_pct_min: overlapPctMin,
+        overlap_pct_max: overlapPctMax,
+        overlap_pct_step: overlapPctStep,
         top_k_min: topKMin,
         top_k_max: topKMax,
         top_k_step: topKStep,
         similarity_metric: similarityMetric,
         vector_store_backend: vectorStoreBackend,
-        linked_embedding_benchmark_id: linkedEmbeddingBenchmarkId,
-        test_questions: testQuestions.length > 0 ? JSON.stringify(testQuestions) : null,
+        retriever_model: retrieverModel,
+        test_questions: useRagasForQA ? null : (testQuestions.length > 0 ? JSON.stringify(testQuestions) : null),
         use_local_retriever: useLocalRetriever,
-        api_url: apiUrl
+        api_url: apiUrl,
+        ragas_num_questions: useRagasForQA ? ragasNumQuestions : null
       };
       await benchmarkAPI.update(id, updateData);
       setSuccess('Configuration saved successfully!');
@@ -198,18 +229,13 @@ export default function RetrievalOptimization() {
   };
 
   const handleRunBenchmark = async () => {
-    if (!linkedEmbeddingBenchmarkId) {
-      setError('Please link to an embedding benchmark first');
-      return;
-    }
-
     try {
       setUploading(true);
       setError('');
       setSuccess('');
       setUploadProgress(0);
 
-      // Create a run with empty config (uses linked embeddings)
+      // Create a run with empty config (all settings come from benchmark configuration)
       const result = await benchmarkAPI.createRun(id, {
         config: {}  // Empty config - all settings come from benchmark configuration
       });
@@ -227,8 +253,10 @@ export default function RetrievalOptimization() {
   };
 
   const getTotalConfigurations = () => {
+    const chunkSizeCount = chunkSizeMin && chunkSizeMax ? Math.floor((chunkSizeMax - chunkSizeMin) / chunkSizeStep) + 1 : 1;
+    const overlapPctCount = overlapPctMin !== null && overlapPctMax !== null ? Math.floor((overlapPctMax - overlapPctMin) / overlapPctStep) + 1 : 1;
     const topKCount = Math.floor((topKMax - topKMin) / topKStep) + 1;
-    return topKCount;
+    return chunkSizeCount * overlapPctCount * topKCount;
   };
 
   if (loading) {
@@ -378,39 +406,20 @@ export default function RetrievalOptimization() {
           </div>
 
           {/* Retriever Model - Auto-detected from Embedding Benchmark */}
-          <div className="mb-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
-            <h3 className="font-medium mb-2 flex items-center gap-2">
-              <Link2 className="w-5 h-5 text-blue-600" />
-              Retriever Model (Auto-detected)
-            </h3>
-            <p className="text-sm text-gray-700 mb-3">
-              The retriever automatically uses the <strong>same embedding model</strong> from your linked embedding benchmark to ensure dimension consistency and avoid mismatches.
-            </p>
-            <div className="p-3 bg-white border border-blue-300 rounded">
-              <p className="text-sm font-mono text-gray-800">
-                {linkedEmbeddingBenchmarkId ? (
-                  <>
-                    <span className="text-blue-600">✓</span> Model will be inherited from linked embedding benchmark
-                    {useLocalRetriever && (
-                      <span className="block mt-2 text-xs text-gray-600">
-                        Using Ollama model from linked benchmark (same model name and API URL)
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <span className="text-gray-400">○</span> Link an embedding benchmark to see the model
-                  </>
-                )}
-              </p>
-            </div>
-            <p className="text-xs text-gray-600 mt-2">
-              💡 This prevents dimension mismatch errors (e.g., 384-dim embeddings vs 1024-dim queries)
-              {useLocalRetriever && (
-                <span className="block mt-1">
-                  Note: When using local retriever, make sure the linked embedding benchmark uses the same Ollama model name.
-                </span>
-              )}
+          {/* Retriever Model */}
+          <div className="mb-6">
+            <label className="block text-sm font-medium text-gray-700 mb-2">
+              Retriever Model
+            </label>
+            <input
+              type="text"
+              value={retrieverModel}
+              onChange={(e) => setRetrieverModel(e.target.value)}
+              placeholder="sentence-transformers/all-MiniLM-L6-v2"
+              className="input w-full"
+            />
+            <p className="text-xs text-gray-500 mt-1">
+              Embedding model for retrieval (e.g., sentence-transformers/all-MiniLM-L6-v2 or ollama model name)
             </p>
           </div>
 
@@ -433,79 +442,182 @@ export default function RetrievalOptimization() {
           </button>
         </div>
 
-        {/* Embedding Benchmark Linking - REQUIRED */}
+        {/* Chunking Configuration */}
         <div className="card bg-gradient-to-br from-blue-50 to-indigo-50 border-2 border-blue-200">
           <div className="flex items-center gap-2 mb-4">
-            <Link2 className="w-6 h-6 text-blue-600" />
-            <h2 className="text-xl font-semibold">Link to Embedding Benchmark</h2>
-            <span className="ml-auto px-3 py-1 bg-red-100 text-red-700 text-xs font-bold rounded-full">REQUIRED</span>
+            <FileText className="w-6 h-6 text-blue-600" />
+            <h2 className="text-xl font-semibold">Chunking Configuration</h2>
           </div>
           <p className="text-gray-700 mb-6">
-            Retrieval benchmarks use embeddings from existing embedding benchmarks. Select which embedding benchmark to use for retrieval testing.
+            Configure how the document is split into chunks. The retrieval benchmark will test different chunk sizes and overlap percentages to find optimal settings.
           </p>
           
-          <div className="mb-4">
-            <label className="block text-sm font-medium text-gray-700 mb-2">
-              Select Embedding Benchmark <span className="text-red-600">*</span>
-            </label>
-            <select
-              value={linkedEmbeddingBenchmarkId || ''}
-              onChange={(e) => setLinkedEmbeddingBenchmarkId(parseInt(e.target.value) || null)}
-              className="input"
-              required
-            >
-              <option value="">-- Select a benchmark --</option>
-              {availableEmbeddingBenchmarks.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name} (Created: {new Date(b.created_at).toLocaleDateString()})
-                </option>
-              ))}
-            </select>
-            
-            {linkedEmbeddingBenchmarkId && (
-              <div className="mt-3 p-3 bg-green-100 border border-green-300 rounded-lg flex items-start gap-2">
-                <CheckCircle className="w-5 h-5 text-green-600 flex-shrink-0 mt-0.5" />
-                <p className="text-sm text-green-800">
-                  <strong>Linked!</strong> The retrieval benchmark will use pre-computed embeddings from the selected embedding benchmark.
-                </p>
-              </div>
-            )}
-            
-            {availableEmbeddingBenchmarks.length === 0 && (
-              <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-lg flex items-start gap-2">
-                <XCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
-                <div className="flex-1">
-                  <p className="text-sm text-red-800">
-                    <strong>No embedding benchmarks available.</strong> You must create and run an embedding benchmark first before creating a retrieval benchmark.
-                  </p>
-                  <Link to="/dashboard" className="text-sm text-red-700 underline mt-2 inline-block">
-                    Go to Dashboard to create an embedding benchmark →
-                  </Link>
-                </div>
-              </div>
-            )}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Chunk Size Min
+              </label>
+              <input
+                type="number"
+                value={chunkSizeMin}
+                onChange={(e) => setChunkSizeMin(parseInt(e.target.value) || 256)}
+                min="50"
+                max="5000"
+                className="input w-full"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Chunk Size Max
+              </label>
+              <input
+                type="number"
+                value={chunkSizeMax}
+                onChange={(e) => setChunkSizeMax(parseInt(e.target.value) || 1024)}
+                min="50"
+                max="5000"
+                className="input w-full"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Chunk Size Step
+              </label>
+              <input
+                type="number"
+                value={chunkSizeStep}
+                onChange={(e) => setChunkSizeStep(parseInt(e.target.value) || 256)}
+                min="1"
+                max="1000"
+                className="input w-full"
+              />
+            </div>
+          </div>
+          
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Overlap % Min
+              </label>
+              <input
+                type="number"
+                value={overlapPctMin}
+                onChange={(e) => setOverlapPctMin(parseInt(e.target.value) || 0)}
+                min="0"
+                max="100"
+                className="input w-full"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Overlap % Max
+              </label>
+              <input
+                type="number"
+                value={overlapPctMax}
+                onChange={(e) => setOverlapPctMax(parseInt(e.target.value) || 20)}
+                min="0"
+                max="100"
+                className="input w-full"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Overlap % Step
+              </label>
+              <input
+                type="number"
+                value={overlapPctStep}
+                onChange={(e) => setOverlapPctStep(parseInt(e.target.value) || 10)}
+                min="1"
+                max="50"
+                className="input w-full"
+              />
+            </div>
+          </div>
+          
+          <div className="mt-4 p-3 bg-blue-100 border border-blue-300 rounded-lg">
+            <p className="text-sm text-blue-800">
+              <strong>Note:</strong> If ranges are not specified, default single values will be used (chunk_size=512, overlap=10%).
+            </p>
           </div>
         </div>
 
-        {/* Test Questions Management */}
+        {/* Test Questions Management - Optional */}
         <div className="card bg-gradient-to-br from-purple-50 to-pink-50 border-2 border-purple-200">
           <div className="flex items-center gap-2 mb-4">
             <AlertCircle className="w-6 h-6 text-purple-600" />
             <h2 className="text-xl font-semibold">Test Questions & Ground Truth</h2>
           </div>
-          <p className="text-gray-700 mb-6">
-            Add custom test questions with known relevant chunks and relevance scores for more accurate retrieval evaluation.
-          </p>
           
-          {testQuestions.length === 0 && (
-            <div className="mb-4 p-4 bg-purple-100 border border-purple-300 rounded-lg flex items-start gap-2">
-              <Lightbulb className="w-5 h-5 text-purple-600 flex-shrink-0 mt-0.5" />
-              <p className="text-sm text-purple-800">
-                No test questions added yet. The benchmark will use synthetic queries. Add custom questions for better evaluation.
-              </p>
+          {/* Toggle between RAGAS and Custom Questions */}
+          <div className="mb-6 p-4 bg-white border-2 border-purple-200 rounded-lg">
+            <h3 className="font-medium mb-3">QA Generation Method</h3>
+            <div className="flex gap-4">
+              <label className="flex items-center cursor-pointer">
+                <input
+                  type="radio"
+                  name="qaMethod"
+                  value="ragas"
+                  checked={useRagasForQA}
+                  onChange={() => {
+                    setUseRagasForQA(true);
+                    setTestQuestions([]);
+                    setShowAddQuestion(false);
+                    setShowBulkImport(false);
+                  }}
+                  className="mr-2 h-4 w-4 text-primary-600 focus:ring-primary-500"
+                />
+                <div>
+                  <span className="font-medium text-gray-900">Automatic (RAGAS)</span>
+                  <span className="ml-2 px-2 py-0.5 bg-green-100 text-green-700 text-xs font-bold rounded-full">RECOMMENDED</span>
+                  <p className="text-xs text-gray-600 mt-1">RAGAS automatically generates QA pairs from your documents</p>
+                </div>
+              </label>
+              <label className="flex items-center cursor-pointer">
+                <input
+                  type="radio"
+                  name="qaMethod"
+                  value="custom"
+                  checked={!useRagasForQA}
+                  onChange={() => setUseRagasForQA(false)}
+                  className="mr-2 h-4 w-4 text-primary-600 focus:ring-primary-500"
+                />
+                <div>
+                  <span className="font-medium text-gray-900">Custom Questions</span>
+                  <p className="text-xs text-gray-600 mt-1">Manually add your own test questions and ground truth</p>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          {/* RAGAS Configuration - Only show when RAGAS is enabled */}
+          {useRagasForQA && (
+            <div className="mb-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
+              <h3 className="font-medium mb-3">RAGAS Configuration</h3>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">
+                  Number of QA Pairs to Generate
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="100"
+                  value={ragasNumQuestions}
+                  onChange={(e) => setRagasNumQuestions(parseInt(e.target.value) || 10)}
+                  className="input w-full"
+                />
+                <p className="text-xs text-gray-500 mt-1">
+                  RAGAS will generate this many question-answer pairs from your document for evaluation (default: 10, range: 1-100).
+                  More questions provide better statistical confidence but take longer to generate and evaluate.
+                </p>
+              </div>
             </div>
           )}
 
+          {/* Custom Questions Section - Only show when RAGAS is disabled */}
+          {!useRagasForQA && (
+            <>
           {testQuestions.length > 0 && (
             <div className="mb-4 space-y-3">
               {testQuestions.map((q, index) => (
@@ -652,6 +764,8 @@ export default function RetrievalOptimization() {
               </div>
             </div>
           )}
+            </>
+          )}
         </div>
 
         {/* Metrics Explanation */}
@@ -665,31 +779,31 @@ export default function RetrievalOptimization() {
           </p>
           
           <div className="grid md:grid-cols-2 gap-4 text-sm">
-            <div className="p-3 bg-white rounded-lg border border-cyan-200">
-              <p className="font-semibold text-cyan-800 mb-1"><Target className="w-4 h-4 inline mr-1" />F1 Score@k</p>
-              <p className="text-gray-600">Harmonic mean of precision and recall - balances quality vs quantity (0-1, higher is better)</p>
-              <p className="text-xs text-gray-500 mt-1 italic">• Precision: % of retrieved docs that are relevant</p>
-              <p className="text-xs text-gray-500 italic">• Recall: % of relevant docs that were retrieved</p>
+            <div className="p-3 bg-white rounded-lg border border-green-200">
+              <div className="flex items-center gap-2 mb-1">
+                <p className="font-semibold text-green-800"><Target className="w-4 h-4 inline mr-1" />Context Precision (RAGAS)</p>
+                <span className="text-xs px-2 py-0.5 bg-green-100 text-green-700 rounded-full">RAGAS</span>
+              </div>
+              <p className="text-gray-600">Precision of retrieved context for answering questions - standardized RAGAS metric (0-1, higher is better)</p>
+            </div>
+            <div className="p-3 bg-white rounded-lg border border-green-200">
+              <div className="flex items-center gap-2 mb-1">
+                <p className="font-semibold text-green-800"><Target className="w-4 h-4 inline mr-1" />Context Recall (RAGAS)</p>
+                <span className="text-xs px-2 py-0.5 bg-green-100 text-green-700 rounded-full">RAGAS</span>
+              </div>
+              <p className="text-gray-600">Recall of retrieved context for answering questions - standardized RAGAS metric (0-1, higher is better)</p>
             </div>
             <div className="p-3 bg-white rounded-lg border border-cyan-200">
               <p className="font-semibold text-cyan-800 mb-1"><Award className="w-4 h-4 inline mr-1" />MRR (Mean Reciprocal Rank)</p>
-              <p className="text-gray-600">Position of the first relevant result (1.0 = first position, 0.5 = second, etc.)</p>
+              <p className="text-gray-600">Position of the first relevant result - ranking quality metric (1.0 = first position, 0.5 = second, etc.)</p>
             </div>
             <div className="p-3 bg-white rounded-lg border border-cyan-200">
               <p className="font-semibold text-cyan-800 mb-1"><TrendingUp className="w-4 h-4 inline mr-1" />nDCG@k</p>
-              <p className="text-gray-600">Rewards relevant results appearing higher in ranking (0-1, higher is better)</p>
+              <p className="text-gray-600">Normalized Discounted Cumulative Gain - ranking quality with position weighting (0-1, higher is better)</p>
             </div>
             <div className="p-3 bg-white rounded-lg border border-cyan-200">
-              <p className="font-semibold text-cyan-800 mb-1"><CheckCircle className="w-4 h-4 inline mr-1" />Hit Rate@k</p>
-              <p className="text-gray-600">Whether at least one relevant document was found (0% or 100%)</p>
-            </div>
-            <div className="p-3 bg-white rounded-lg border border-cyan-200">
-              <p className="font-semibold text-cyan-800 mb-1"><Link2 className="w-4 h-4 inline mr-1" />Average Similarity</p>
-              <p className="text-gray-600">Average relevance score of retrieved documents (0-1, higher is better)</p>
-            </div>
-            <div className="p-3 bg-white rounded-lg border border-cyan-200">
-              <p className="font-semibold text-cyan-800 mb-1"><RefreshCw className="w-4 h-4 inline mr-1" />Redundancy</p>
-              <p className="text-gray-600">Semantic overlap between results (0-1, lower means more diverse results)</p>
+              <p className="font-semibold text-cyan-800 mb-1"><BarChart className="w-4 h-4 inline mr-1" />MAP (Mean Average Precision)</p>
+              <p className="text-gray-600">Average precision across multiple queries - standard IR metric (0-1, higher is better, if available)</p>
             </div>
             <div className="p-3 bg-white rounded-lg border border-cyan-200">
               <p className="font-semibold text-cyan-800 mb-1"><Zap className="w-4 h-4 inline mr-1" />Latency</p>
@@ -709,47 +823,44 @@ export default function RetrievalOptimization() {
         <div className="card">
           <h2 className="text-xl font-semibold mb-4">Run Benchmark</h2>
           
-          {!linkedEmbeddingBenchmarkId ? (
-            <div className="p-4 bg-yellow-50 border border-yellow-200 rounded-lg mb-4">
-              <p className="text-sm text-yellow-800">
-                <AlertCircle className="w-4 h-4 inline mr-1" /><strong>Please link to an embedding benchmark first.</strong> Retrieval benchmarks use pre-computed embeddings from embedding benchmarks.
-              </p>
-            </div>
-          ) : (
-            <>
-              <p className="text-gray-600 mb-4">
-                The benchmark will use embeddings from the linked embedding benchmark to test retrieval performance.
-                {testQuestions.length > 0 && (
-                  <span className="block mt-2 text-green-700 font-medium">
-                    <CheckCircle className="w-4 h-4 inline mr-1" />{testQuestions.length} test question{testQuestions.length > 1 ? 's' : ''} will be used for evaluation
-                  </span>
-                )}
-                {testQuestions.length === 0 && (
-                  <span className="block mt-2 text-blue-700 font-medium">
-                    <AlertCircle className="w-4 h-4 inline mr-1" />No test questions added. The system will use synthetic queries for evaluation.
-                  </span>
-                )}
-              </p>
+          <p className="text-gray-600 mb-4">
+            The benchmark will optimize chunking parameters, top-k values, and similarity metrics to find the best retrieval configuration.
+            {testQuestions.length > 0 && (
+              <span className="block mt-2 text-green-700 font-medium">
+                <CheckCircle className="w-4 h-4 inline mr-1" />{testQuestions.length} test question{testQuestions.length > 1 ? 's' : ''} will be used for evaluation
+              </span>
+            )}
+            {testQuestions.length === 0 && (
+              <span className="block mt-2 text-blue-700 font-medium">
+                <AlertCircle className="w-4 h-4 inline mr-1" />No test questions added. The system will use synthetic queries for evaluation.
+              </span>
+            )}
+          </p>
 
-              <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg mb-4">
-                <p className="text-sm text-blue-800">
-                  <strong><FileText className="w-4 h-4 inline mr-1" />Embeddings Source:</strong> Using embeddings from linked benchmark
-                </p>
-                <p className="text-sm text-blue-600 mt-1">
-                  <strong><Target className="w-4 h-4 inline mr-1" />Configurations to Test:</strong> {getTotalConfigurations()}
-                </p>
-                <p className="text-sm text-blue-600 mt-1">
-                  Testing top-k from {topKMin} to {topKMax} (step: {topKStep}) with {similarityMetric} similarity
-                </p>
-              </div>
+          <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg mb-4">
+            <p className="text-sm text-blue-800">
+              <strong><Target className="w-4 h-4 inline mr-1" />Configurations to Test:</strong> {getTotalConfigurations()}
+            </p>
+            {chunkSizeMin && chunkSizeMax && (
+              <p className="text-sm text-blue-600 mt-1">
+                Chunk sizes: {chunkSizeMin} to {chunkSizeMax} (step: {chunkSizeStep})
+              </p>
+            )}
+            {overlapPctMin !== null && overlapPctMax !== null && (
+              <p className="text-sm text-blue-600 mt-1">
+                Overlap: {overlapPctMin}% to {overlapPctMax}% (step: {overlapPctStep}%)
+              </p>
+            )}
+            <p className="text-sm text-blue-600 mt-1">
+              Top-k: {topKMin} to {topKMax} (step: {topKStep}) with {similarityMetric} similarity
+            </p>
+          </div>
 
-              <div className="mb-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
-                <p className="text-sm text-yellow-800">
-                  <Lightbulb className="w-4 h-4 inline mr-1" /><strong>Important:</strong> Make sure to click "Save Configuration" before running the benchmark!
-                </p>
-              </div>
-            </>
-          )}
+          <div className="mb-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
+            <p className="text-sm text-yellow-800">
+              <Lightbulb className="w-4 h-4 inline mr-1" /><strong>Important:</strong> Make sure to click "Save Configuration" before running the benchmark!
+            </p>
+          </div>
 
           <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-4">
             <p className="text-sm text-blue-800">
@@ -786,7 +897,7 @@ export default function RetrievalOptimization() {
 
           <button
             onClick={handleRunBenchmark}
-            disabled={!linkedEmbeddingBenchmarkId || uploading}
+            disabled={uploading}
             className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed w-full text-lg py-3"
           >
             {uploading ? (
@@ -883,92 +994,73 @@ export default function RetrievalOptimization() {
                   {(() => {
                     const metrics = JSON.parse(runResult.retrieval_metrics);
                     const metricInfo = {
-                      recall_at_k: {
-                        label: 'Recall@k',
-                        description: 'Fraction of relevant documents retrieved',
+                      context_precision: {
+                        label: 'Context Precision (RAGAS)',
+                        description: 'RAGAS: Precision of retrieved context for answering questions',
                         icon: '🎯',
-                        format: (v) => (v * 100).toFixed(1) + '%'
+                        format: (v) => (v * 100).toFixed(1) + '%',
+                        source: 'RAGAS'
                       },
-                      precision_at_k: {
-                        label: 'Precision@k',
-                        description: 'Fraction of retrieved docs that are relevant',
-                        icon: '✓',
-                        format: (v) => (v * 100).toFixed(1) + '%'
-                      },
-                      f1_at_k: {
-                        label: 'f1_at_k',
-                        description: 'Harmonic mean of precision and recall',
-                        icon: '📊',
-                        format: (v) => v.toFixed(3)
+                      context_recall: {
+                        label: 'Context Recall (RAGAS)',
+                        description: 'RAGAS: Recall of retrieved context for answering questions',
+                        icon: '📋',
+                        format: (v) => (v * 100).toFixed(1) + '%',
+                        source: 'RAGAS'
                       },
                       mrr: {
                         label: 'MRR',
                         description: 'Mean Reciprocal Rank - Position of first relevant doc',
                         icon: '🥇',
-                        format: (v) => v.toFixed(3)
+                        format: (v) => v.toFixed(3),
+                        source: 'Standard IR'
                       },
                       ndcg_at_k: {
                         label: 'nDCG@k',
-                        description: 'Normalized Discounted Cumulative Gain',
+                        description: 'Normalized Discounted Cumulative Gain - Ranking quality with position weighting',
                         icon: '📈',
-                        format: (v) => v.toFixed(3)
+                        format: (v) => v.toFixed(3),
+                        source: 'Standard IR'
                       },
-                      hit_rate_at_k: {
-                        label: 'Hit Rate@k',
-                        description: 'Whether at least one relevant doc was found',
-                        icon: '🎪',
-                        format: (v) => (v * 100).toFixed(0) + '%'
-                      },
-                      average_similarity: {
-                        label: 'Avg Similarity',
-                        description: 'Average similarity score of retrieved docs',
-                        icon: '🔗',
-                        format: (v) => v.toFixed(3)
-                      },
-                      redundancy: {
-                        label: 'Redundancy',
-                        description: 'Semantic overlap between results (lower is better)',
-                        icon: '🔄',
-                        format: (v) => v.toFixed(3)
+                      map: {
+                        label: 'MAP',
+                        description: 'Mean Average Precision (if multiple queries available)',
+                        icon: '📊',
+                        format: (v) => v.toFixed(3),
+                        source: 'Standard IR'
                       },
                       latency_ms: {
                         label: 'Latency',
                         description: 'Average retrieval time',
                         icon: '⚡',
-                        format: (v) => v.toFixed(1) + ' ms'
+                        format: (v) => v.toFixed(1) + ' ms',
+                        source: 'Performance'
                       }
                     };
 
                     return Object.entries(metrics)
-                      .filter(([key]) => key !== 'recall_at_k' && key !== 'precision_at_k') // Hide recall and precision
+                      .filter(([key, value]) => value != null && metricInfo[key]) // Only show defined metrics
                       .map(([key, value]) => {
-                        const info = metricInfo[key] || {
-                          label: key,
-                          description: '',
-                          icon: '📊',
-                          format: (v) => v.toString()
-                        };
+                        const info = metricInfo[key];
+                        const isRagas = info.source === 'RAGAS';
                         
                         return (
-                          <div key={key} className="p-4 bg-gradient-to-br from-blue-50 to-indigo-50 rounded-lg border border-blue-200">
+                          <div key={key} className={`p-4 rounded-lg border ${isRagas ? 'bg-gradient-to-br from-green-50 to-emerald-50 border-green-200' : 'bg-gradient-to-br from-blue-50 to-indigo-50 border-blue-200'}`}>
                             <div className="flex items-center gap-2 mb-2">
                               <span className="text-2xl">{info.icon}</span>
-                              <div>
-                                <p className="text-sm font-semibold text-gray-900">{info.label}</p>
+                              <div className="flex-1">
+                                <div className="flex items-center gap-2">
+                                  <p className="text-sm font-semibold text-gray-900">{info.label}</p>
+                                  {isRagas && (
+                                    <span className="text-xs px-2 py-0.5 bg-green-200 text-green-800 rounded-full font-medium">RAGAS</span>
+                                  )}
+                                </div>
                                 <p className="text-xs text-gray-600">{info.description}</p>
                               </div>
                             </div>
-                            <p className="text-2xl font-bold text-primary-600 mt-2">
+                            <p className={`text-2xl font-bold mt-2 ${isRagas ? 'text-green-600' : 'text-primary-600'}`}>
                               {info.format(value)}
                             </p>
-                            {/* Show precision and recall as comments below F1 */}
-                            {key === 'f1_at_k' && (
-                              <div className="mt-2 pt-2 border-t border-blue-200">
-                                <p className="text-xs text-gray-600 italic">
-                                  Precision: {(metrics.precision_at_k * 100).toFixed(1)}% • Recall: {(metrics.recall_at_k * 100).toFixed(1)}%
-                                </p>
-                              </div>
-                            )}
                           </div>
                         );
                       });
@@ -1010,7 +1102,13 @@ export default function RetrievalOptimization() {
                                       top_k={config.top_k} • {config.similarity_metric} • {config.vector_store_backend}
                                     </div>
                                     <div className="text-sm text-gray-600">
-                                      F1: {(metrics.f1_at_k * 100).toFixed(1)}% • MRR: {metrics.mrr.toFixed(3)} • nDCG: {metrics.ndcg_at_k.toFixed(3)}
+                                      {metrics.context_precision !== undefined && (
+                                        <span>Context Precision (RAGAS): {(metrics.context_precision * 100).toFixed(1)}% • </span>
+                                      )}
+                                      {metrics.context_recall !== undefined && (
+                                        <span>Context Recall (RAGAS): {(metrics.context_recall * 100).toFixed(1)}% • </span>
+                                      )}
+                                      MRR: {metrics.mrr?.toFixed(3) || 'N/A'} • nDCG: {metrics.ndcg_at_k?.toFixed(3) || 'N/A'}
                                     </div>
                                   </div>
                                 </div>
@@ -1024,86 +1122,202 @@ export default function RetrievalOptimization() {
                                   <div className="mb-4 p-3 bg-blue-50 rounded border border-blue-200">
                                     <h4 className="font-semibold text-blue-900 mb-2">📊 Metric Calculations (Averaged)</h4>
                                     <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm">
-                                      <div><strong>Recall:</strong> {(metrics.recall_at_k * 100).toFixed(1)}%</div>
-                                      <div><strong>Precision:</strong> {(metrics.precision_at_k * 100).toFixed(1)}%</div>
-                                      <div><strong>F1 Score:</strong> {(metrics.f1_at_k * 100).toFixed(1)}%</div>
-                                      <div><strong>MRR:</strong> {metrics.mrr.toFixed(3)}</div>
-                                      <div><strong>nDCG@k:</strong> {metrics.ndcg_at_k.toFixed(3)}</div>
-                                      <div><strong>Hit Rate:</strong> {(metrics.hit_rate_at_k * 100).toFixed(0)}%</div>
-                                      <div><strong>Avg Similarity:</strong> {metrics.average_similarity.toFixed(3)}</div>
-                                      <div><strong>Redundancy:</strong> {metrics.redundancy.toFixed(3)}</div>
-                                      <div><strong>Latency:</strong> {metrics.latency_ms.toFixed(1)} ms</div>
+                                      {metrics.context_precision !== undefined && (
+                                        <div>
+                                          <strong>Context Precision (RAGAS):</strong> <span className="text-green-600 font-semibold">{(metrics.context_precision * 100).toFixed(1)}%</span>
+                                        </div>
+                                      )}
+                                      {metrics.context_recall !== undefined && (
+                                        <div>
+                                          <strong>Context Recall (RAGAS):</strong> <span className="text-green-600 font-semibold">{(metrics.context_recall * 100).toFixed(1)}%</span>
+                                        </div>
+                                      )}
+                                      {metrics.mrr !== undefined && (
+                                        <div><strong>MRR:</strong> {metrics.mrr.toFixed(3)}</div>
+                                      )}
+                                      {metrics.ndcg_at_k !== undefined && (
+                                        <div><strong>nDCG@k:</strong> {metrics.ndcg_at_k.toFixed(3)}</div>
+                                      )}
+                                      {metrics.map !== undefined && (
+                                        <div><strong>MAP:</strong> {metrics.map.toFixed(3)}</div>
+                                      )}
+                                      {metrics.latency_ms !== undefined && (
+                                        <div><strong>Latency:</strong> {metrics.latency_ms.toFixed(1)} ms</div>
+                                      )}
                                     </div>
                                   </div>
 
                                   {/* Query-by-Query Results */}
                                   {detailedResults.length > 0 && (
                                     <div>
-                                      <h4 className="font-semibold text-gray-900 mb-3">🔍 Query-by-Query Results</h4>
-                                      <div className="space-y-4">
-                                        {detailedResults.map((queryResult, qIdx) => (
-                                          <div key={qIdx} className="border border-gray-200 rounded-lg p-3 bg-gray-50">
-                                            <div className="mb-2">
-                                              <p className="font-medium text-gray-900">Query {qIdx + 1}: {queryResult.query}</p>
-                                              <p className="text-xs text-gray-600 mt-1">
-                                                Ground Truth: {queryResult.ground_truth.total_relevant} relevant chunks (IDs: {queryResult.ground_truth.relevant_chunk_ids.join(', ')})
-                                              </p>
-                                            </div>
-                                            
-                                            {/* This Query's Metrics */}
-                                            <div className="mb-2 p-2 bg-white rounded border border-gray-300">
-                                              <p className="text-xs font-semibold text-gray-700 mb-1">Query Metrics:</p>
-                                              <div className="grid grid-cols-3 gap-2 text-xs text-gray-600">
-                                                <div>Recall: {(queryResult.metrics.recall_at_k * 100).toFixed(1)}%</div>
-                                                <div>Precision: {(queryResult.metrics.precision_at_k * 100).toFixed(1)}%</div>
-                                                <div>F1: {(queryResult.metrics.f1_at_k * 100).toFixed(1)}%</div>
-                                                <div>MRR: {queryResult.metrics.mrr.toFixed(3)}</div>
-                                                <div>nDCG: {queryResult.metrics.ndcg_at_k.toFixed(3)}</div>
-                                                <div>Hit Rate: {(queryResult.metrics.hit_rate_at_k * 100).toFixed(0)}%</div>
-                                              </div>
-                                            </div>
+                                      <h4 className="font-semibold text-gray-900 mb-3">🔍 Q/A Pairs and Query Results ({detailedResults.length} queries)</h4>
+                                      <div className="space-y-3">
+                                        {detailedResults.map((queryResult, qIdx) => {
+                                          const queryKey = `${configKey}_query_${qIdx}`;
+                                          const isQueryExpanded = expandedQueries[queryKey];
+                                          const hasGroundTruth = queryResult.ground_truth && queryResult.ground_truth.answer;
+                                          const hasRagasMetrics = queryResult.ragas_metrics;
+                                          
+                                          return (
+                                            <div key={qIdx} className="border border-gray-300 rounded-lg overflow-hidden">
+                                              {/* Query Header - Clickable */}
+                                              <button
+                                                onClick={() => setExpandedQueries(prev => ({ ...prev, [queryKey]: !prev[queryKey] }))}
+                                                className="w-full p-3 bg-gradient-to-r from-blue-50 to-indigo-50 hover:from-blue-100 hover:to-indigo-100 flex items-center justify-between transition-colors text-left"
+                                              >
+                                                <div className="flex-1">
+                                                  <div className="flex items-center gap-2 mb-1">
+                                                    <span className="font-bold text-gray-700">Q{qIdx + 1}</span>
+                                                    {hasRagasMetrics && (
+                                                      <span className="text-xs px-2 py-0.5 bg-green-200 text-green-800 rounded-full font-medium">
+                                                        RAGAS
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                  <p className="font-medium text-gray-900 text-sm">
+                                                    {queryResult.query.length > 100 
+                                                      ? `${queryResult.query.substring(0, 100)}...` 
+                                                      : queryResult.query}
+                                                  </p>
+                                                  {hasGroundTruth && (
+                                                    <p className="text-xs text-gray-600 mt-1 italic">
+                                                      Ground Truth: {queryResult.ground_truth.answer.length > 80 
+                                                        ? `${queryResult.ground_truth.answer.substring(0, 80)}...` 
+                                                        : queryResult.ground_truth.answer}
+                                                    </p>
+                                                  )}
+                                                </div>
+                                                {isQueryExpanded ? <ChevronUp className="w-5 h-5 flex-shrink-0 ml-2" /> : <ChevronDown className="w-5 h-5 flex-shrink-0 ml-2" />}
+                                              </button>
 
-                                            {/* Retrieved Chunks */}
-                                            <div>
-                                              <p className="text-xs font-semibold text-gray-700 mb-2">Retrieved Chunks:</p>
-                                              <div className="space-y-2">
-                                                {queryResult.retrieved_chunks.map((chunk, cIdx) => (
-                                                  <div 
-                                                    key={cIdx} 
-                                                    className={`p-2 rounded text-xs ${
-                                                      chunk.is_relevant 
-                                                        ? 'bg-green-100 border border-green-300' 
-                                                        : 'bg-red-50 border border-red-200'
-                                                    }`}
-                                                  >
-                                                    <div className="flex items-start justify-between mb-1">
-                                                      <div className="flex items-center gap-2">
-                                                        <span className="font-bold">#{cIdx + 1}</span>
-                                                        <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
-                                                          chunk.is_relevant ? 'bg-green-600 text-white' : 'bg-red-500 text-white'
-                                                        }`}>
-                                                          {chunk.is_relevant ? '✓ RELEVANT' : '✗ NOT RELEVANT'}
-                                                        </span>
-                                                        <span className="text-gray-600">Chunk ID: {chunk.chunk_id}</span>
+                                              {/* Expanded Query Details */}
+                                              {isQueryExpanded && (
+                                                <div className="p-4 bg-white border-t border-gray-300">
+                                                  {/* Full Question and Ground Truth */}
+                                                  <div className="mb-4 space-y-3">
+                                                    <div>
+                                                      <p className="text-xs font-semibold text-gray-700 mb-1">❓ Question:</p>
+                                                      <p className="text-sm text-gray-900 bg-gray-50 p-2 rounded border">{queryResult.query}</p>
+                                                    </div>
+                                                    {hasGroundTruth && (
+                                                      <div>
+                                                        <p className="text-xs font-semibold text-gray-700 mb-1">✅ Ground Truth Answer:</p>
+                                                        <p className="text-sm text-gray-700 bg-green-50 p-2 rounded border border-green-200">
+                                                          {queryResult.ground_truth.answer}
+                                                        </p>
                                                       </div>
-                                                      <div className="text-right">
-                                                        <div className="font-semibold text-blue-700">
-                                                          Score: {chunk.similarity_score.toFixed(4)}
-                                                        </div>
-                                                        {chunk.relevance_score > 0 && (
-                                                          <div className="text-gray-600 text-xs">
-                                                            GT Score: {chunk.relevance_score.toFixed(3)}
+                                                    )}
+                                                    <div>
+                                                      <p className="text-xs font-semibold text-gray-700 mb-1">📊 Relevant Chunks:</p>
+                                                      <p className="text-xs text-gray-600">
+                                                        {queryResult.ground_truth.total_relevant} relevant chunks (IDs: {queryResult.ground_truth.relevant_chunk_ids.join(', ')})
+                                                      </p>
+                                                    </div>
+                                                  </div>
+
+                                                  {/* RAGAS Metrics */}
+                                                  {hasRagasMetrics && (
+                                                    <div className="mb-4 p-3 bg-green-50 rounded-lg border-2 border-green-200">
+                                                      <div className="flex items-center gap-2 mb-2">
+                                                        <span className="text-sm font-semibold text-green-900">🎯 RAGAS Evaluation Scores</span>
+                                                        <span className="text-xs px-2 py-0.5 bg-green-200 text-green-800 rounded-full font-medium">RAGAS</span>
+                                                      </div>
+                                                      <div className="grid grid-cols-2 gap-3">
+                                                        {queryResult.ragas_metrics.context_precision !== undefined && (
+                                                          <div>
+                                                            <p className="text-xs text-gray-600 mb-1">Context Precision</p>
+                                                            <p className="text-xl font-bold text-green-600">
+                                                              {(queryResult.ragas_metrics.context_precision * 100).toFixed(1)}%
+                                                            </p>
+                                                          </div>
+                                                        )}
+                                                        {queryResult.ragas_metrics.context_recall !== undefined && (
+                                                          <div>
+                                                            <p className="text-xs text-gray-600 mb-1">Context Recall</p>
+                                                            <p className="text-xl font-bold text-green-600">
+                                                              {(queryResult.ragas_metrics.context_recall * 100).toFixed(1)}%
+                                                            </p>
                                                           </div>
                                                         )}
                                                       </div>
                                                     </div>
-                                                    <p className="text-gray-700 mt-1 italic">"{chunk.chunk_text}"</p>
+                                                  )}
+
+                                                  {/* Standard IR Metrics */}
+                                                  <div className="mb-4 p-3 bg-blue-50 rounded-lg border border-blue-200">
+                                                    <p className="text-xs font-semibold text-gray-700 mb-2">📈 Standard IR Metrics:</p>
+                                                    <div className="grid grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+                                                      {queryResult.metrics.mrr !== undefined && (
+                                                        <div>
+                                                          <span className="text-gray-600">MRR:</span>{' '}
+                                                          <span className="font-semibold">{queryResult.metrics.mrr.toFixed(3)}</span>
+                                                        </div>
+                                                      )}
+                                                      {queryResult.metrics.ndcg_at_k !== undefined && (
+                                                        <div>
+                                                          <span className="text-gray-600">nDCG@k:</span>{' '}
+                                                          <span className="font-semibold">{queryResult.metrics.ndcg_at_k.toFixed(3)}</span>
+                                                        </div>
+                                                      )}
+                                                      {queryResult.metrics.map !== undefined && (
+                                                        <div>
+                                                          <span className="text-gray-600">MAP:</span>{' '}
+                                                          <span className="font-semibold">{queryResult.metrics.map.toFixed(3)}</span>
+                                                        </div>
+                                                      )}
+                                                      {queryResult.metrics.latency_ms !== undefined && (
+                                                        <div>
+                                                          <span className="text-gray-600">Latency:</span>{' '}
+                                                          <span className="font-semibold">{queryResult.metrics.latency_ms.toFixed(1)} ms</span>
+                                                        </div>
+                                                      )}
+                                                    </div>
                                                   </div>
-                                                ))}
-                                              </div>
+
+                                                  {/* Retrieved Chunks */}
+                                                  <div>
+                                                    <p className="text-xs font-semibold text-gray-700 mb-2">📚 Retrieved Chunks ({queryResult.retrieved_chunks.length}):</p>
+                                                    <div className="space-y-2 max-h-96 overflow-y-auto">
+                                                      {queryResult.retrieved_chunks.map((chunk, cIdx) => (
+                                                        <div 
+                                                          key={cIdx} 
+                                                          className={`p-3 rounded text-xs border ${
+                                                            chunk.is_relevant 
+                                                              ? 'bg-green-50 border-green-300' 
+                                                              : 'bg-red-50 border-red-200'
+                                                          }`}
+                                                        >
+                                                          <div className="flex items-start justify-between mb-2">
+                                                            <div className="flex items-center gap-2 flex-wrap">
+                                                              <span className="font-bold text-gray-700">#{cIdx + 1}</span>
+                                                              <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
+                                                                chunk.is_relevant ? 'bg-green-600 text-white' : 'bg-red-500 text-white'
+                                                              }`}>
+                                                                {chunk.is_relevant ? '✓ RELEVANT' : '✗ NOT RELEVANT'}
+                                                              </span>
+                                                              <span className="text-gray-600">Chunk ID: {chunk.chunk_id}</span>
+                                                            </div>
+                                                            <div className="text-right">
+                                                              <div className="font-semibold text-blue-700">
+                                                                Score: {chunk.similarity_score.toFixed(4)}
+                                                              </div>
+                                                              {chunk.relevance_score > 0 && (
+                                                                <div className="text-gray-600 text-xs">
+                                                                  GT: {chunk.relevance_score.toFixed(3)}
+                                                                </div>
+                                                              )}
+                                                            </div>
+                                                          </div>
+                                                          <p className="text-gray-700 mt-1 italic">"{chunk.chunk_text}"</p>
+                                                        </div>
+                                                      ))}
+                                                    </div>
+                                                  </div>
+                                                </div>
+                                              )}
                                             </div>
-                                          </div>
-                                        ))}
+                                          );
+                                        })}
                                       </div>
                                     </div>
                                   )}

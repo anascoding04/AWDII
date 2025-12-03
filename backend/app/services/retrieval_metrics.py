@@ -7,11 +7,11 @@ Computes metrics to evaluate retrieval effectiveness:
 - MRR: Mean Reciprocal Rank of first relevant document
 - nDCG@k: Normalized Discounted Cumulative Gain
 - hit_rate@k: Whether at least one relevant document is retrieved
-- average_similarity: Average similarity score of retrieved documents
-- redundancy: Semantic overlap between retrieved documents
+- redundancy: Semantic overlap between retrieved documents (lower is better, indicates diversity)
+- diversity: Intra-list diversity metric (1 - average pairwise similarity, higher is better)
 - latency: Retrieval time in milliseconds
 """
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Any
 import numpy as np
 
 
@@ -94,6 +94,67 @@ def compute_mrr(
     return 0.0
 
 
+def compute_map(
+    all_queries_results: List[Dict[str, Any]]
+) -> float:
+    """
+    Compute Mean Average Precision (MAP) across multiple queries.
+    
+    MAP is the mean of Average Precision (AP) scores for each query.
+    AP considers the precision at each position where a relevant document is retrieved.
+    
+    Args:
+        all_queries_results: List of dicts, each containing:
+            - 'retrieved_docs': List of document IDs retrieved (in order)
+            - 'relevant_docs': List of truly relevant document IDs
+            - 'k': Number of top documents to consider (optional, defaults to len(retrieved_docs))
+        
+    Returns:
+        MAP score (0.0 to 1.0, higher is better)
+    """
+    if not all_queries_results:
+        return 0.0
+    
+    ap_scores = []
+    
+    for query_result in all_queries_results:
+        retrieved_docs = query_result.get('retrieved_docs', [])
+        relevant_docs = query_result.get('relevant_docs', [])
+        k = query_result.get('k', len(retrieved_docs))
+        
+        if len(relevant_docs) == 0:
+            # No relevant docs for this query - AP is 0
+            ap_scores.append(0.0)
+            continue
+        
+        # Compute Average Precision for this query
+        retrieved_at_k = retrieved_docs[:k]
+        relevant_set = set(relevant_docs)
+        
+        # Track precision at each position where a relevant doc is found
+        precisions_at_relevant = []
+        num_relevant_found = 0
+        
+        for rank, doc_id in enumerate(retrieved_at_k, start=1):
+            if doc_id in relevant_set:
+                num_relevant_found += 1
+                # Precision at this rank = relevant docs found so far / rank
+                precision_at_rank = num_relevant_found / rank
+                precisions_at_relevant.append(precision_at_rank)
+        
+        # Average Precision = mean of precisions at positions where relevant docs were found
+        if len(precisions_at_relevant) > 0:
+            ap = np.mean(precisions_at_relevant)
+        else:
+            ap = 0.0
+        
+        ap_scores.append(ap)
+    
+    # MAP = mean of all AP scores
+    map_score = np.mean(ap_scores)
+    return float(map_score)
+
+
 def compute_ndcg_at_k(
     retrieved_docs: List[int], 
     relevance_scores: Dict[int, float], 
@@ -155,24 +216,6 @@ def compute_hit_rate_at_k(
     return 1.0 if has_hit else 0.0
 
 
-def compute_average_similarity(
-    similarities: List[float]
-) -> float:
-    """
-    Compute average similarity of retrieved documents.
-    
-    Args:
-        similarities: List of similarity scores for retrieved documents
-        
-    Returns:
-        Average similarity (0.0 to 1.0)
-    """
-    if len(similarities) == 0:
-        return 0.0
-    
-    return float(np.mean(similarities))
-
-
 def compute_redundancy(
     embeddings: np.ndarray,
     similarity_metric: str = "cosine"
@@ -192,6 +235,74 @@ def compute_redundancy(
         return 0.0
     
     # Compute pairwise similarities
+    similarity_matrix = _compute_similarity_matrix(embeddings, similarity_metric)
+    
+    # Extract upper triangle (excluding diagonal)
+    upper_triangle = similarity_matrix[np.triu_indices_from(similarity_matrix, k=1)]
+    
+    if len(upper_triangle) == 0:
+        return 0.0
+    
+    # Average pairwise similarity
+    redundancy = float(np.mean(upper_triangle))
+    
+    return redundancy
+
+
+def compute_diversity(
+    embeddings: np.ndarray,
+    similarity_metric: str = "cosine"
+) -> float:
+    """
+    Compute intra-list diversity metric.
+    
+    Diversity = 1 - average pairwise similarity
+    Higher diversity means more diverse results (better for covering different aspects).
+    
+    This is the inverse of redundancy, but computed explicitly for clarity.
+    
+    Args:
+        embeddings: Array of embeddings for retrieved documents (n_docs, embedding_dim)
+        similarity_metric: Similarity metric to use
+        
+    Returns:
+        Diversity score (0.0 to 1.0, higher is better)
+    """
+    if len(embeddings) < 2:
+        return 1.0  # Single document has maximum diversity
+    
+    # Compute pairwise similarities
+    similarity_matrix = _compute_similarity_matrix(embeddings, similarity_metric)
+    
+    # Extract upper triangle (excluding diagonal)
+    upper_triangle = similarity_matrix[np.triu_indices_from(similarity_matrix, k=1)]
+    
+    if len(upper_triangle) == 0:
+        return 1.0
+    
+    # Average pairwise similarity
+    avg_similarity = float(np.mean(upper_triangle))
+    
+    # Diversity is the inverse
+    diversity = 1.0 - avg_similarity
+    
+    return diversity
+
+
+def _compute_similarity_matrix(
+    embeddings: np.ndarray,
+    similarity_metric: str = "cosine"
+) -> np.ndarray:
+    """
+    Compute pairwise similarity matrix for embeddings.
+    
+    Args:
+        embeddings: Array of embeddings (n_docs, embedding_dim)
+        similarity_metric: Similarity metric to use
+        
+    Returns:
+        Similarity matrix (n_docs, n_docs)
+    """
     if similarity_metric == "cosine":
         # Normalize embeddings
         norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
@@ -215,16 +326,7 @@ def compute_redundancy(
     else:
         raise ValueError(f"Unknown similarity metric: {similarity_metric}")
     
-    # Extract upper triangle (excluding diagonal)
-    upper_triangle = similarity_matrix[np.triu_indices_from(similarity_matrix, k=1)]
-    
-    if len(upper_triangle) == 0:
-        return 0.0
-    
-    # Average pairwise similarity
-    redundancy = float(np.mean(upper_triangle))
-    
-    return redundancy
+    return similarity_matrix
 
 
 def normalize_metrics(
@@ -245,8 +347,7 @@ def normalize_metrics(
     normalized = {}
     
     # Extract min/max for each metric across all configurations
-    metric_keys = ['recall_at_k', 'precision_at_k', 'f1_at_k', 'mrr', 'ndcg_at_k', 
-                   'hit_rate_at_k', 'average_similarity', 'redundancy', 'latency_ms']
+    metric_keys = ['context_precision', 'context_recall', 'mrr', 'ndcg_at_k', 'map', 'latency_ms']
     
     for key in metric_keys:
         values = [m[key] for m in all_metrics if key in m]
@@ -260,16 +361,16 @@ def normalize_metrics(
         
         if max_val == min_val:
             # All values are the same
-            normalized[key] = 1.0 if key != 'latency_ms' and key != 'redundancy' else 0.0
+            normalized[key] = 1.0 if key != 'latency_ms' else 0.0
         else:
             # Min-max normalization
             normalized_val = (metrics[key] - min_val) / (max_val - min_val)
             
             # Invert for metrics where lower is better
-            if key == 'latency_ms' or key == 'redundancy':
-                normalized_val = 1.0 - normalized_val
-            
-            normalized[key] = normalized_val
+            if key == 'latency_ms':
+                normalized[key] = 1.0 - normalized_val
+            else:
+                normalized[key] = normalized_val
     
     return normalized
 
@@ -294,8 +395,7 @@ def aggregate_retrieval_quality_score(
             'f1_at_k': 3.0,          # Highest - balances precision & recall
             'mrr': 2.0,
             'ndcg_at_k': 2.0,
-            'hit_rate_at_k': 1.0,
-            'average_similarity': 1.0
+            'hit_rate_at_k': 1.0
         }
     
     total_weight = sum(weights.values())
@@ -322,9 +422,7 @@ def compute_absolute_quality_score(
     Does NOT include latency - pure quality metrics only.
     
     The score is a weighted average of the raw metrics, where:
-    - recall, precision, MRR, nDCG, hit_rate are already 0-1 (higher is better)
-    - average_similarity is 0-1 (higher is better)
-    - redundancy is 0-1 (lower is better, so we invert it)
+    - context_precision, context_recall, MRR, nDCG are already 0-1 (higher is better)
     - latency is excluded from quality score
     
     Args:
@@ -335,14 +433,13 @@ def compute_absolute_quality_score(
         Absolute quality score (0.0 to 100.0)
     """
     if weights is None:
-        # F1 already captures precision/recall balance - don't double count
+        # Use RAGAS metrics as primary, with ranking metrics as secondary
         weights = {
-            'f1_at_k': 4.0,          # Highest weight - balances precision & recall
-            'mrr': 2.0,              # Very important - relevant docs should rank high
-            'ndcg_at_k': 2.0,        # Very important - ranking quality
-            'hit_rate_at_k': 0.5,    # Basic success metric
-            'average_similarity': 0.5,  # Nice to have
-            'redundancy': 1.0        # Diversity bonus (inverted) - penalize duplicates
+            'context_precision': 3.0,  # RAGAS - primary quality metric
+            'context_recall': 3.0,     # RAGAS - primary quality metric
+            'mrr': 2.0,               # Ranking quality - position of first relevant doc
+            'ndcg_at_k': 2.0,         # Ranking quality - position-weighted
+            'map': 1.0                # Optional - mean average precision (if available)
         }
     
     total_weight = sum(weights.values())
@@ -356,11 +453,6 @@ def compute_absolute_quality_score(
             continue
             
         value = raw_metrics[metric]
-        
-        # Invert redundancy (lower is better)
-        if metric == 'redundancy':
-            value = 1.0 - value
-        
         weighted_sum += value * weight
     
     # Scale to 0-100
@@ -421,43 +513,37 @@ def compute_all_retrieval_metrics(
     embeddings: np.ndarray,
     k: int,
     similarity_metric: str = "cosine",
-    latency_ms: float = 0.0
+    latency_ms: float = 0.0,
+    all_queries_results: Optional[List[Dict[str, Any]]] = None
 ) -> Dict[str, float]:
     """
     Compute all retrieval metrics for a single configuration.
+    
+    Uses standard IR metrics (MRR, nDCG) and performance metrics (latency).
+    RAGAS metrics (context_precision, context_recall) are computed separately in retrieval_benchmark.py.
     
     Args:
         retrieved_docs: List of document IDs retrieved (in order)
         relevant_docs: List of truly relevant document IDs
         relevance_scores: Dictionary mapping document ID to relevance score
-        similarities: List of similarity scores for retrieved documents
-        embeddings: Array of embeddings for retrieved documents
+        similarities: List of similarity scores for retrieved documents (unused, kept for API compatibility)
+        embeddings: Array of embeddings for retrieved documents (unused, kept for API compatibility)
         k: Number of top documents to consider
-        similarity_metric: Similarity metric used
+        similarity_metric: Similarity metric used (unused, kept for API compatibility)
         latency_ms: Retrieval latency in milliseconds
+        all_queries_results: Optional list of query results for MAP computation
         
     Returns:
-        Dictionary of all metrics
+        Dictionary of metrics: mrr, ndcg_at_k, map (if available), latency_ms
     """
-    # Compute F1 score (harmonic mean of precision and recall)
-    precision = compute_precision_at_k(retrieved_docs, relevant_docs, k)
-    recall = compute_recall_at_k(retrieved_docs, relevant_docs, k)
-    
-    if precision + recall > 0:
-        f1_score = 2 * (precision * recall) / (precision + recall)
-    else:
-        f1_score = 0.0
-    
     metrics = {
-        'recall_at_k': recall,
-        'precision_at_k': precision,
-        'f1_at_k': f1_score,  # Balances precision and recall
         'mrr': compute_mrr(retrieved_docs, relevant_docs),
         'ndcg_at_k': compute_ndcg_at_k(retrieved_docs, relevance_scores, k),
-        'hit_rate_at_k': compute_hit_rate_at_k(retrieved_docs, relevant_docs, k),
-        'average_similarity': compute_average_similarity(similarities),
-        'redundancy': compute_redundancy(embeddings, similarity_metric),
         'latency_ms': latency_ms
     }
+    
+    # Add MAP if we have results for multiple queries
+    if all_queries_results is not None and len(all_queries_results) > 0:
+        metrics['map'] = compute_map(all_queries_results)
     
     return metrics

@@ -102,7 +102,9 @@ class Benchmark(Base):
     reranker_model = Column(String(500), nullable=True)  # Optional reranker model name
     use_local_reranker = Column(Integer, nullable=True, default=0)  # 1=True, 0=False - use local model for reranker
     linked_embedding_benchmark_id = Column(Integer, nullable=True)  # Link to embedding benchmark to use its embeddings
-    test_questions = Column(Text, nullable=True)  # JSON string containing test questions and ground truth answers
+    test_questions = Column(Text, nullable=True)  # JSON string containing test questions and ground truth answers (optional - RAGAS generates automatically)
+    ragas_model = Column(String(500), nullable=True)  # Ollama model name for RAGAS QA generation (e.g., "llama3.2")
+    ragas_num_questions = Column(Integer, nullable=True, default=10)  # Number of QA pairs to generate with RAGAS
     
     # LLM Configuration Fields
     llm_model_provider = Column(String(100), nullable=True)  # openai, anthropic, local

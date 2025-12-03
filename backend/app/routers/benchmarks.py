@@ -54,29 +54,29 @@ def list_benchmarks(
     return benchmarks
 
 
-@router.get("/embedding/list-with-embeddings", response_model=List[schemas.BenchmarkRead])
-def list_embedding_benchmarks_with_stored_embeddings(
+@router.get("/retrieval/list-with-embeddings", response_model=List[schemas.BenchmarkRead])
+def list_retrieval_benchmarks_with_stored_embeddings(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    List embedding benchmarks that have stored embeddings (completed runs with ChromaDB collections).
-    Used for linking retrieval benchmarks to embedding benchmarks.
+    List retrieval benchmarks that have stored embeddings (completed runs with ChromaDB collections).
+    Used for linking LLM benchmarks to retrieval benchmarks.
     
     Args:
         current_user: Authenticated user
         db: Database session
         
     Returns:
-        List of embedding benchmarks with stored embeddings
+        List of retrieval benchmarks with stored embeddings
     """
-    # Get all embedding benchmarks for the user
+    # Get all retrieval benchmarks for the user
     all_benchmarks = crud.list_benchmarks_for_user(db, user_id=current_user.id)
     
-    # Filter for embedding type benchmarks that have runs with chroma_collection_id
-    embedding_benchmarks_with_data = []
+    # Filter for retrieval type benchmarks that have runs with chroma_collection_id
+    retrieval_benchmarks_with_data = []
     for benchmark in all_benchmarks:
-        if benchmark.benchmark_type == models.BenchmarkType.embedding:
+        if benchmark.benchmark_type == models.BenchmarkType.retrieval:
             # Check if any run has a chroma_collection_id
             has_embeddings = db.query(models.Run).filter(
                 models.Run.benchmark_id == benchmark.id,
@@ -85,9 +85,9 @@ def list_embedding_benchmarks_with_stored_embeddings(
             ).first() is not None
             
             if has_embeddings:
-                embedding_benchmarks_with_data.append(benchmark)
+                retrieval_benchmarks_with_data.append(benchmark)
     
-    return embedding_benchmarks_with_data
+    return retrieval_benchmarks_with_data
 
 
 @router.get("/{benchmark_id}", response_model=schemas.BenchmarkRead)
@@ -363,69 +363,79 @@ def create_run(
     
     # If this is a retrieval benchmark, run it immediately
     elif benchmark.benchmark_type == models.BenchmarkType.retrieval:
-        # Check if benchmark has linked embedding benchmark
-        if not benchmark.linked_embedding_benchmark_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Retrieval benchmark must be linked to an embedding benchmark"
-            )
+        # Retrieval benchmarks now work standalone (no longer require linked embedding benchmark)
+        # They optimize chunking, top_k, and similarity metrics together
         
         try:
             from app.services.retrieval_benchmark import RetrievalBenchmarkRunner
             
+            # Get document text
+            if not benchmark.document_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Retrieval benchmark requires a document"
+                )
+            
+            document = crud.get_document_by_id(db, benchmark.document_id)
+            if not document:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Document not found"
+                )
+            
+            # Verify document ownership
+            if document.owner_id != current_user.id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Not authorized to use this document"
+                )
+            
+            if not document.extracted_text:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Document has no extracted text"
+                )
+            
+            text = document.extracted_text
+            
             # Get retrieval configuration from benchmark
             vector_store_backend = benchmark.vector_store_backend or "faiss"
             
-            # Get linked embedding benchmark to use its model
-            linked_embedding_benchmark = db.query(models.Benchmark).filter(
-                models.Benchmark.id == benchmark.linked_embedding_benchmark_id
-            ).first()
+            # Get model configuration from retrieval benchmark
+            retriever_model = benchmark.retriever_model or benchmark.model_name or "sentence-transformers/all-MiniLM-L6-v2"
+            use_local_retriever = bool(benchmark.use_local_retriever) if benchmark.use_local_retriever is not None else bool(benchmark.use_local_model) if benchmark.use_local_model is not None else False
+            api_url = benchmark.api_url
             
-            if not linked_embedding_benchmark:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Linked embedding benchmark not found"
-                )
-            
-            # CRITICAL: Use the same model configuration from embedding benchmark to avoid dimension mismatch
-            # This includes model name, use_local_model flag, and api_url
-            retriever_model = linked_embedding_benchmark.model_name or "tfidf"
-            use_local_retriever = bool(linked_embedding_benchmark.use_local_model) if linked_embedding_benchmark.use_local_model is not None else False
-            api_url = linked_embedding_benchmark.api_url
-            
-            print(f"DEBUG: Retrieval benchmark inheriting from embedding benchmark:")
+            print(f"DEBUG: Retrieval benchmark using model configuration:")
             print(f"  Model: {retriever_model}")
             print(f"  Use local: {use_local_retriever}")
             print(f"  API URL: {api_url}")
             
-            # Get linked embedding collection ID
-            linked_collection_id = None
-            linked_runs = db.query(models.Run).filter(
-                models.Run.benchmark_id == benchmark.linked_embedding_benchmark_id,
-                models.Run.status == models.RunStatus.COMPLETED,
-                models.Run.chroma_collection_id.isnot(None)
-            ).order_by(models.Run.created_at.desc()).first()
-            
-            if not linked_runs or not linked_runs.chroma_collection_id:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Linked embedding benchmark has no completed runs with stored embeddings"
-                )
-            
-            linked_collection_id = linked_runs.chroma_collection_id
-            
             # Get custom test questions from benchmark
             custom_test_questions = benchmark.test_questions
             
-            # Get chunking settings (not used, but kept for compatibility)
-            chunk_size = benchmark.chunk_size_min or 512
-            overlap_pct = benchmark.overlap_pct_min or 10
-            overlap = int(chunk_size * (overlap_pct / 100.0))
+            # Get chunking range settings (now part of grid search)
+            chunk_size_range = None
+            if benchmark.chunk_size_min and benchmark.chunk_size_max:
+                chunk_size_range = (
+                    benchmark.chunk_size_min,
+                    benchmark.chunk_size_max,
+                    benchmark.chunk_size_step or 128
+                )
+            
+            overlap_pct_range = None
+            if benchmark.overlap_pct_min is not None and benchmark.overlap_pct_max is not None:
+                overlap_pct_range = (
+                    benchmark.overlap_pct_min,
+                    benchmark.overlap_pct_max,
+                    benchmark.overlap_pct_step or 10
+                )
             
             # Get top_k range settings
             top_k_min = benchmark.top_k_min or 5
             top_k_max = benchmark.top_k_max or 20
             top_k_step = benchmark.top_k_step or 5
+            top_k_range = (top_k_min, top_k_max, top_k_step)
             
             # Get similarity metrics to test
             similarity_metric = benchmark.similarity_metric or "cosine"
@@ -444,24 +454,48 @@ def create_run(
                 gc.collect()
                 print("✓ GPU memory cleared before starting retrieval benchmark")
             
-            # Run retrieval benchmark with grid search (uses linked embeddings)
-            # Use model configuration from linked embedding benchmark
+            # Get QA generation configuration
+            # Use RAGAS if no custom test questions are provided, otherwise use custom questions
+            use_ragas = not custom_test_questions or len(custom_test_questions.strip()) == 0
+            
+            # For QA generation, use a proper Ollama model (not HuggingFace model names)
+            # Check if retriever_model is an Ollama model (contains ':') or HuggingFace (contains '/')
+            if retriever_model and ':' in retriever_model:
+                qa_model = retriever_model  # Already an Ollama model
+            elif retriever_model and '/' in retriever_model:
+                # This is a HuggingFace model, don't use it for QA generation
+                # Use configured ragas_model or default to mistral
+                qa_model = benchmark.ragas_model or "mistral"
+            else:
+                # Use configured ragas_model, retriever_model, or default to mistral
+                qa_model = benchmark.ragas_model or retriever_model or "mistral"
+            ragas_model = qa_model
+            # Use explicit None check to allow 0 as a valid value (though it should be >= 1 based on validation)
+            ragas_num_questions = benchmark.ragas_num_questions if benchmark.ragas_num_questions is not None else 10
+            
+            # Run retrieval benchmark with grid search (optimizes chunking + retrieval params)
             runner = RetrievalBenchmarkRunner(
                 retriever_model=retriever_model,
-                use_local_retriever=use_local_retriever,  # Inherit from linked embedding benchmark
+                use_local_retriever=use_local_retriever,
                 vector_store_backend=vector_store_backend,
-                linked_embedding_collection_id=linked_collection_id,
-                custom_test_questions=custom_test_questions,
-                api_url=api_url  # Inherit from linked embedding benchmark
+                custom_test_questions=custom_test_questions,  # Optional - RAGAS will be used if not provided
+                api_url=api_url,
+                use_ragas=use_ragas,
+                ragas_model=ragas_model,
+                ragas_num_questions=ragas_num_questions
             )
             
-            # Note: text parameter is ignored when linked_embedding_collection_id is set
+            # Generate collection name for storing best embeddings
+            collection_name = f"retrieval_bm_{benchmark.id}_run_{db_run.id}"
+            
             result = runner.find_optimal_config(
-                text="",  # Not used when using linked embeddings
-                chunk_size=chunk_size,
-                overlap=overlap,
-                top_k_range=(top_k_min, top_k_max, top_k_step),
-                similarity_metrics=similarity_metrics
+                text=text,
+                chunk_size_range=chunk_size_range,
+                overlap_pct_range=overlap_pct_range,
+                top_k_range=top_k_range,
+                similarity_metrics=similarity_metrics,
+                store_best_embeddings=True,
+                chroma_collection_name=collection_name
             )
             
             # Store retrieval configuration and metrics
@@ -470,8 +504,9 @@ def create_run(
             # Use absolute quality score (comparable across different benchmark runs)
             # This is pure quality without latency
             db_run.retrieval_quality_score = int(result.get('best_absolute_score', 0))
-            # Store the linked ChromaDB collection ID so LLM benchmarks can find it
-            db_run.chroma_collection_id = linked_collection_id
+            # Store the ChromaDB collection ID for LLM benchmarks
+            if result.get('embeddings_stored'):
+                db_run.chroma_collection_id = collection_name
             db.commit()
             
             # Add both scores to results for display
@@ -536,11 +571,13 @@ Answer:"""
             
             print(f"LLM Config: provider={provider}, model={model}")
             
-            # Get MCQ questions from benchmark
+            # Get MCQ questions from benchmark, or generate using RAGAS if not provided
             print(f"DEBUG RUN: benchmark.llm_mcq_questions type: {type(benchmark.llm_mcq_questions)}")
             print(f"DEBUG RUN: benchmark.llm_mcq_questions value: {benchmark.llm_mcq_questions[:200] if benchmark.llm_mcq_questions else 'None'}")
             
             mcq_questions = []
+            use_ragas_for_qa = False
+            
             if benchmark.llm_mcq_questions:
                 try:
                     mcq_questions = json.loads(benchmark.llm_mcq_questions)
@@ -552,13 +589,89 @@ Answer:"""
                         detail="Failed to parse MCQ questions"
                     )
             else:
-                print(f"DEBUG RUN: benchmark.llm_mcq_questions is None or empty")
+                print(f"DEBUG RUN: benchmark.llm_mcq_questions is None or empty - will use RAGAS if document available")
+                use_ragas_for_qa = True
+            
+            # If no MCQ questions and we have a document, generate Q/A pairs using RAGAS
+            if not mcq_questions and use_ragas_for_qa:
+                # Get document first (needed for RAGAS generation)
+                document = None
+                if benchmark.linked_retrieval_benchmark_id:
+                    linked_benchmark = crud.get_benchmark_by_id(db, benchmark.linked_retrieval_benchmark_id)
+                    if linked_benchmark and linked_benchmark.document_id:
+                        document = crud.get_document_by_id(db, linked_benchmark.document_id)
+                elif benchmark.document_id:
+                    document = crud.get_document_by_id(db, benchmark.document_id)
+                
+                if document and document.extracted_text:
+                    print(f"DEBUG RUN: Generating Q/A pairs using RAGAS from document '{document.filename}'")
+                    
+                    # Determine RAGAS model
+                    ragas_model = benchmark.ragas_model or "llama3.2"
+                    ragas_num_questions = benchmark.ragas_num_questions or 10
+                    ragas_base_url = benchmark.llm_api_url or "http://localhost:11434"
+                    
+                    try:
+                        from app.services.ragas_service import RagasService
+                        
+                        # Initialize RAGAS service
+                        ragas_service = RagasService(
+                            ollama_model=ragas_model,
+                            ollama_embedding_model="nomic-embed-text",
+                            ollama_base_url=ragas_base_url
+                        )
+                        
+                        # Chunk the document for RAGAS (simple chunking)
+                        # Use reasonable chunk size for Q/A generation
+                        chunk_size = 1000
+                        overlap = 200
+                        chunks = []
+                        text = document.extracted_text
+                        for i in range(0, len(text), chunk_size - overlap):
+                            chunk = text[i:i + chunk_size]
+                            if len(chunk.strip()) > 100:  # Only include substantial chunks
+                                chunks.append(chunk)
+                        
+                        print(f"DEBUG RUN: Generated {len(chunks)} chunks from document for RAGAS")
+                        
+                        # Generate Q/A pairs
+                        qa_pairs = ragas_service.generate_qa_pairs(
+                            documents=chunks,
+                            num_questions=ragas_num_questions,
+                            use_simple_generation=True  # More robust than structured output
+                        )
+                        
+                        print(f"DEBUG RUN: RAGAS generated {len(qa_pairs)} Q/A pairs")
+                        
+                        # Convert RAGAS Q/A pairs to format compatible with LLM evaluation
+                        # We'll use open-ended Q/A format (not MCQ) - evaluation will use semantic similarity
+                        for qa_pair in qa_pairs:
+                            mcq_questions.append({
+                                "question": qa_pair.get("question", ""),
+                                "options": [],  # Empty for open-ended Q/A
+                                "correct_answer": 0,  # Not used for open-ended
+                                "ground_truth": qa_pair.get("ground_truth", ""),  # Store ground truth for evaluation
+                                "contexts": qa_pair.get("contexts", [])  # Store contexts for retrieval
+                            })
+                        
+                        print(f"DEBUG RUN: Converted {len(mcq_questions)} RAGAS Q/A pairs to evaluation format")
+                        
+                    except Exception as e:
+                        print(f"ERROR: Failed to generate Q/A pairs with RAGAS: {e}")
+                        import traceback
+                        traceback.print_exc()
+                        raise HTTPException(
+                            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail=f"Failed to generate Q/A pairs with RAGAS: {str(e)}"
+                        )
+                else:
+                    print(f"DEBUG RUN: No document available for RAGAS generation")
             
             if not mcq_questions:
-                print(f"DEBUG RUN: No MCQ questions - raising HTTPException")
+                print(f"DEBUG RUN: No MCQ questions and RAGAS generation failed or no document - raising HTTPException")
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="No MCQ questions configured for this benchmark"
+                    detail="No MCQ questions configured and RAGAS generation failed. Please provide MCQ questions or ensure a document is linked."
                 )
             
             # Get temperature and top_p ranges
@@ -593,18 +706,8 @@ Answer:"""
                 if linked_benchmark:
                     print(f"DEBUG: linked_benchmark.id = {linked_benchmark.id}")
                     print(f"DEBUG: linked_benchmark.document_id = {linked_benchmark.document_id}")
-                    print(f"DEBUG: linked_benchmark.linked_embedding_benchmark_id = {linked_benchmark.linked_embedding_benchmark_id}")
-                    
-                    # Retrieval benchmarks don't have direct document_id, check their linked embedding benchmark
-                    if linked_benchmark.linked_embedding_benchmark_id:
-                        print(f"DEBUG: Retrieval benchmark links to embedding benchmark {linked_benchmark.linked_embedding_benchmark_id}")
-                        embedding_benchmark = crud.get_benchmark_by_id(db, linked_benchmark.linked_embedding_benchmark_id)
-                        if embedding_benchmark and embedding_benchmark.document_id:
-                            print(f"DEBUG: Embedding benchmark has document_id = {embedding_benchmark.document_id}")
-                            document = crud.get_document_by_id(db, embedding_benchmark.document_id)
-                            use_semantic_retrieval = True
-                            print(f"DEBUG: Using document from embedding benchmark via retrieval benchmark chain")
-                    elif linked_benchmark.document_id:
+                    # Retrieval benchmarks have direct document_id
+                    if linked_benchmark.document_id:
                         document = crud.get_document_by_id(db, linked_benchmark.document_id)
                         use_semantic_retrieval = True
                         print(f"DEBUG: Using document directly from retrieval benchmark {benchmark.linked_retrieval_benchmark_id}")
@@ -639,22 +742,29 @@ Answer:"""
                             chroma_service = ChromaService()
                             
                             # Load the same embedding model used to create the embeddings
-                            # Get model configuration from the linked embedding benchmark (inherit local/Ollama settings)
-                            embedding_benchmark = crud.get_benchmark_by_id(db, linked_benchmark.linked_embedding_benchmark_id)
-                            if not embedding_benchmark:
-                                raise ValueError("Linked embedding benchmark not found")
+                            # Get model configuration from the retrieval benchmark
+                            model_name = linked_benchmark.retriever_model or linked_benchmark.model_name or "sentence-transformers/all-MiniLM-L6-v2"
+                            use_local_model = bool(linked_benchmark.use_local_retriever) if linked_benchmark.use_local_retriever is not None else (bool(linked_benchmark.use_local_model) if linked_benchmark.use_local_model is not None else False)
+                            api_url = linked_benchmark.api_url
                             
-                            model_name = embedding_benchmark.model_name or "sentence-transformers/all-MiniLM-L6-v2"
-                            use_local_model = bool(embedding_benchmark.use_local_model) if embedding_benchmark.use_local_model is not None else False
-                            api_url = embedding_benchmark.api_url
+                            # Detect Ollama model names (contain ':')
+                            is_ollama_model = ':' in model_name
+                            if is_ollama_model and not api_url:
+                                raise ValueError(
+                                    f"Model name '{model_name}' appears to be an Ollama model (contains ':'). "
+                                    f"Ollama models require an 'api_url' to be set in the retrieval benchmark configuration. "
+                                    f"Please update the retrieval benchmark to include an 'api_url' (e.g., 'http://localhost:11434')."
+                                )
                             
-                            print(f"DEBUG: Loading embedding model from linked embedding benchmark:")
+                            print(f"DEBUG: Loading embedding model from retrieval benchmark:")
                             print(f"  Model: {model_name}")
                             print(f"  Use local: {use_local_model}")
                             print(f"  API URL: {api_url}")
+                            print(f"  Is Ollama: {is_ollama_model}")
                             
                             # Use the same model configuration as the embedding benchmark
-                            if use_local_model and api_url:
+                            # Treat Ollama models the same as use_local_model=True with api_url
+                            if (use_local_model and api_url) or is_ollama_model:
                                 # Using Ollama - need to use API for embeddings
                                 print(f"DEBUG: Using Ollama API for retrieval embeddings")
                                 from app.services.embedding_benchmark import EmbeddingBenchmarkRunner
@@ -755,9 +865,27 @@ Answer:"""
                 gc.collect()
                 print("✓ GPU memory cleared before starting LLM benchmark")
             
-            # Run LLM benchmark
-            runner = LLMBenchmarkRunner()
+            # Determine Ollama model for RAGAS evaluation
+            # Use ragas_model if set, otherwise use llm_model_name if it's an Ollama model, or default
+            ragas_model = benchmark.ragas_model
+            if not ragas_model:
+                # Check if llm_model_name is an Ollama model (contains ':')
+                if benchmark.llm_model_name and ':' in benchmark.llm_model_name:
+                    ragas_model = benchmark.llm_model_name.split(':')[0]  # Use base model name
+                else:
+                    ragas_model = "llama3.2"  # Default for better structured output
+            
+            # Use same API URL as LLM for RAGAS
+            ragas_base_url = benchmark.llm_api_url or "http://localhost:11434"
+            
+            # Run LLM benchmark with RAGAS configuration
+            runner = LLMBenchmarkRunner(
+                ollama_model=ragas_model,
+                ollama_embedding_model="nomic-embed-text",  # Default embedding model
+                ollama_base_url=ragas_base_url
+            )
             print(f"DEBUG: Calling run_benchmark with {len(mcq_questions)} questions")
+            print(f"DEBUG: RAGAS model: {ragas_model}, API URL: {ragas_base_url}")
             result = runner.run_benchmark(
                 mcq_questions=mcq_questions,
                 retrieved_contexts=retrieved_contexts,
@@ -801,9 +929,57 @@ Answer:"""
             best_config = best_result.get('config', {})
             db_run.llm_config = json.dumps(best_config)
             
-            # Store best accuracy as quality score
-            best_accuracy = result.get('best_result', {}).get('accuracy', 0)
-            db_run.llm_quality_score = int(best_accuracy * 100)
+            # Store LLM metrics
+            best_metrics = {
+                'accuracy': best_result.get('accuracy', 0),
+                'avg_semantic_similarity': best_result.get('avg_semantic_similarity', 0),
+                'avg_faithfulness': best_result.get('avg_faithfulness', 0),
+                'avg_answer_relevancy': best_result.get('avg_answer_relevancy', 0),
+                'avg_latency_ms': best_result.get('avg_latency_ms', 0),
+                'total_tokens': best_result.get('total_tokens', 0)
+            }
+            db_run.llm_metrics = json.dumps(best_metrics)
+            
+            # Compute aggregated quality score using all available metrics (accuracy + RAGAS metrics)
+            # The quality score now includes: accuracy, semantic similarity, faithfulness, and answer relevancy
+            from app.services.llm_metrics import aggregate_llm_quality_score
+            
+            print(f"\n{'='*80}")
+            print(f"DEBUG: Computing quality score from best_result:")
+            print(f"  best_result keys: {list(best_result.keys())}")
+            print(f"  best_metrics: {best_metrics}")
+            print(f"{'='*80}\n")
+            
+            # Only pass the metrics that should be used for quality score calculation
+            quality_metrics = {
+                'accuracy': best_metrics.get('accuracy', 0),
+                'avg_semantic_similarity': best_metrics.get('avg_semantic_similarity', 0),
+                'avg_faithfulness': best_metrics.get('avg_faithfulness', 0),
+                'avg_answer_relevancy': best_metrics.get('avg_answer_relevancy', 0)
+            }
+            
+            print(f"DEBUG: Quality metrics being passed to aggregation:")
+            for k, v in quality_metrics.items():
+                print(f"  {k}: {v}")
+            
+            # Check if quality_score already exists in best_result (from llm_benchmark.py)
+            if 'quality_score' in best_result:
+                quality_score = best_result['quality_score']
+                print(f"DEBUG: Using quality_score from best_result: {quality_score:.2f}%")
+            else:
+                print(f"DEBUG: quality_score not in best_result, calculating...")
+                quality_score = aggregate_llm_quality_score(quality_metrics)
+                print(f"DEBUG: Calculated quality_score: {quality_score:.2f}%")
+            
+            db_run.llm_quality_score = int(quality_score)
+            
+            print(f"\n{'='*80}")
+            print(f"DEBUG: Computed LLM quality score: {quality_score:.2f}/100")
+            print(f"  - Accuracy: {best_metrics['accuracy']*100:.1f}%")
+            print(f"  - Semantic Similarity: {best_metrics.get('avg_semantic_similarity', 0)*100:.1f}%")
+            print(f"  - Faithfulness: {best_metrics.get('avg_faithfulness', 0)*100:.1f}%")
+            print(f"  - Answer Relevancy: {best_metrics.get('avg_answer_relevancy', 0)*100:.1f}%")
+            print(f"{'='*80}\n")
             
             # Update run with results
             update_data = schemas.RunUpdate(
@@ -840,146 +1016,13 @@ def create_run_with_linked_document(
     db: Session = Depends(get_db)
 ):
     """
-    Create a new embedding benchmark run using the benchmark's linked document.
-
-    This avoids requiring the user to re-upload a document when the benchmark
-    was originally created in the context of a specific document.
-
-    Args:
-        benchmark_id: ID of the benchmark to run
-        current_user: Authenticated user
-        db: Database session
-
-    Returns:
-        Created run data with embedding metrics
-
-    Raises:
-        HTTPException 404: If benchmark or document not found
-        HTTPException 400: If benchmark not linked to a document or wrong type
-        HTTPException 403: If user does not own benchmark/document
+    DEPRECATED: Embedding benchmarks are deprecated.
+    Use retrieval benchmarks which now optimize chunking parameters.
     """
-    from app.services.embedding_benchmark import run_embedding_benchmark
-
-    benchmark = crud.get_benchmark_by_id(db, benchmark_id)
-    if not benchmark:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Benchmark not found")
-
-    if benchmark.owner_id != current_user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to run this benchmark")
-
-    if benchmark.benchmark_type != models.BenchmarkType.embedding:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Linked document runs only supported for embedding benchmarks")
-
-    if not benchmark.document_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Benchmark is not linked to a document")
-
-    document = crud.get_document_by_id(db, benchmark.document_id)
-    if not document:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Linked document not found")
-    if document.owner_id != current_user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to use this document")
-
-    text = document.extracted_text or ""
-    if not text or len(text.strip()) == 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Linked document has no extracted text")
-
-    # Prepare run config
-    run_config = {
-        "text": text,
-        "linked_document": True,
-        "document_id": document.id,
-        "document_name": document.filename,
-        "find_optimal": True
-    }
-
-    run_data = schemas.RunCreate(config=run_config)
-    db_run = crud.create_run(db, run_data, benchmark_id=benchmark_id)
-
-    # Add document metadata to run
-    db_run.document_name = document.filename
-    db_run.document_size = document.file_size
-    db_run.text_length = document.character_count
-    db.commit()
-    db.refresh(db_run)
-
-    try:
-        model_name = benchmark.model_name or "sentence-transformers/all-MiniLM-L6-v2"
-        use_local_model = bool(benchmark.use_local_model) if benchmark.use_local_model is not None else False
-        api_url = benchmark.api_url
-        chunk_size_min = benchmark.chunk_size_min or 256
-        chunk_size_max = benchmark.chunk_size_max or 1024
-        chunk_size_step = benchmark.chunk_size_step or 256
-        overlap_pct_min = benchmark.overlap_pct_min if benchmark.overlap_pct_min is not None else 0
-        overlap_pct_max = benchmark.overlap_pct_max if benchmark.overlap_pct_max is not None else 20
-        overlap_pct_step = benchmark.overlap_pct_step or 10
-        normalize_embeddings = bool(benchmark.normalize_embeddings) if benchmark.normalize_embeddings is not None else True
-        enable_deduplication = bool(benchmark.enable_deduplication) if benchmark.enable_deduplication is not None else False
-        dedup_strategy = benchmark.dedup_strategy or "exact"
-        dedup_threshold = (benchmark.dedup_threshold / 100.0) if benchmark.dedup_threshold is not None else 0.95
-
-        # Update status
-        db_run.status = models.RunStatus.RUNNING
-        db.commit()
-
-        # Force GPU cleanup before starting new benchmark
-        import torch
-        import gc
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-            torch.cuda.synchronize()
-            gc.collect()
-            print("✓ GPU memory cleared before starting linked embedding benchmark")
-
-        # Create ChromaDB collection for this run (store optimal embeddings)
-        from app.services.chroma_service import get_chroma_service
-        chroma_service = get_chroma_service()
-        collection_name = chroma_service.create_collection_for_run(
-            run_id=db_run.id,
-            benchmark_id=benchmark_id,
-            metadata={
-                "model_name": model_name,
-                "document_name": document.filename,
-                "benchmark_name": benchmark.name
-            }
-        )
-
-        # Store collection name in database
-        db_run.chroma_collection_id = collection_name
-        db.commit()
-
-        # Run embedding benchmark grid search and store optimal embeddings
-        result = run_embedding_benchmark(
-            text=text,
-            model_name=model_name,
-            use_local_model=use_local_model,
-            find_optimal=True,
-            chunk_size_range=(chunk_size_min, chunk_size_max, chunk_size_step),
-            overlap_pct_range=(overlap_pct_min, overlap_pct_max, overlap_pct_step),
-            normalize_embeddings=normalize_embeddings,
-            enable_deduplication=enable_deduplication,
-            dedup_strategy=dedup_strategy,
-            dedup_threshold=dedup_threshold,
-            store_embeddings=True,
-            chroma_collection_name=collection_name,
-            api_url=api_url
-        )
-
-        update_data = schemas.RunUpdate(
-            results=result,
-            status='completed',
-            embedding_quality_score=int(result.get('optimal_score', 0)),
-            embedding_metrics=result.get('optimal_metrics')
-        )
-        db_run = crud.update_run_results(db, db_run.id, update_data)
-    except Exception as e:
-        db_run.status = models.RunStatus.FAILED
-        db_run.results = json.dumps({'error': str(e)})
-        db_run.completed_at = datetime.utcnow()
-        db.commit()
-        db.refresh(db_run)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Linked document embedding run failed: {str(e)}")
-
-    return db_run
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="Embedding benchmarks are deprecated. Please use retrieval benchmarks which now optimize chunking parameters."
+    )
 
 
 @router.post("/{benchmark_id}/runs/upload", response_model=schemas.RunRead, status_code=status.HTTP_201_CREATED)
@@ -1164,12 +1207,11 @@ async def create_run_with_document(
                 detail=f"Embedding benchmark failed: {str(e)}"
             )
     
-    # Retrieval benchmarks should use POST /{benchmark_id}/runs endpoint (not upload)
+    # Retrieval benchmarks can upload documents (they optimize chunking now)
     elif benchmark.benchmark_type == models.BenchmarkType.retrieval:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Retrieval benchmarks use linked embeddings and should not upload documents. Use POST /benchmarks/{id}/runs instead."
-        )
+        # Retrieval benchmarks now work with documents directly
+        # They will optimize chunking, top_k, and similarity metrics
+        pass  # Allow document upload for retrieval benchmarks
     
     return db_run
 

@@ -4,7 +4,8 @@ import axios from '../api/axios';
 import { benchmarkAPI } from '../api/endpoints';
 import { 
   Bot, Save, Play, Upload, XCircle, BarChart3, Settings, 
-  Zap, MessageSquare, FileText, CheckCircle, AlertCircle, TrendingUp 
+  Zap, MessageSquare, FileText, CheckCircle, AlertCircle, TrendingUp,
+  ChevronDown, ChevronUp
 } from 'lucide-react';
 
 export default function LLMOptimization() {
@@ -32,19 +33,25 @@ export default function LLMOptimization() {
   const [frequencyPenalty, setFrequencyPenalty] = useState(0.0);
   const [presencePenalty, setPresencePenalty] = useState(0.0);
   const [systemPrompt, setSystemPrompt] = useState(
-    "You are a helpful assistant. Answer the following question based on the provided context. Choose the most appropriate answer from the given options."
+    "You are a helpful assistant. Answer the following question based on the provided context. Provide a clear, concise, and accurate answer."
   );
   const [userPromptTemplate, setUserPromptTemplate] = useState(
-    "Context:\n{context}\n\nQuestion: {question}\n\n{options}\n\nAnswer with only the letter (A, B, C, or D):"
+    "Context:\n{context}\n\nQuestion: {question}\n\nAnswer:"
   );
   const [mcqQuestions, setMcqQuestions] = useState([]);
   const [mcqFile, setMcqFile] = useState(null);
   const [mcqJsonText, setMcqJsonText] = useState('');
   const [showJsonInput, setShowJsonInput] = useState(false);
   const [linkedRetrievalBenchmarkId, setLinkedRetrievalBenchmarkId] = useState(null);
+  const [useRagasForQA, setUseRagasForQA] = useState(true); // Toggle between RAGAS and custom MCQ
+  const [ragasNumQuestions, setRagasNumQuestions] = useState(10);
 
   // Available benchmarks for linking
   const [availableBenchmarks, setAvailableBenchmarks] = useState([]);
+  
+  // State for expanded results
+  const [expandedConfigs, setExpandedConfigs] = useState({});
+  const [expandedQuestions, setExpandedQuestions] = useState({});
 
   useEffect(() => {
     fetchBenchmark();
@@ -72,14 +79,31 @@ export default function LLMOptimization() {
       if (data.llm_presence_penalty !== null) setPresencePenalty(data.llm_presence_penalty);
       if (data.llm_system_prompt) setSystemPrompt(data.llm_system_prompt);
       if (data.llm_user_prompt_template) setUserPromptTemplate(data.llm_user_prompt_template);
+      // Load RAGAS configuration
+      if (data.ragas_num_questions !== null && data.ragas_num_questions !== undefined) {
+        setRagasNumQuestions(data.ragas_num_questions);
+      }
+      
+      // Determine if using RAGAS or custom MCQ questions
       if (data.llm_mcq_questions) {
         try {
           const questions = JSON.parse(data.llm_mcq_questions);
-          setMcqQuestions(questions);
+          if (questions && questions.length > 0) {
+            setUseRagasForQA(false);
+            setMcqQuestions(questions);
+          } else {
+            setUseRagasForQA(true);
+            setMcqQuestions([]);
+          }
         } catch (e) {
           console.error("Failed to parse MCQ questions:", e);
+          setUseRagasForQA(true);
         }
+      } else {
+        setUseRagasForQA(true);
+        setMcqQuestions([]);
       }
+      
       if (data.linked_retrieval_benchmark_id) setLinkedRetrievalBenchmarkId(data.linked_retrieval_benchmark_id);
       
       setLoading(false);
@@ -120,8 +144,10 @@ export default function LLMOptimization() {
         llm_presence_penalty: presencePenalty,
         llm_system_prompt: systemPrompt,
         llm_user_prompt_template: userPromptTemplate,
-        llm_mcq_questions: JSON.stringify(mcqQuestions),
-        linked_retrieval_benchmark_id: linkedRetrievalBenchmarkId
+        llm_mcq_questions: useRagasForQA ? null : (mcqQuestions.length > 0 ? JSON.stringify(mcqQuestions) : null),
+        linked_retrieval_benchmark_id: linkedRetrievalBenchmarkId,
+        ragas_num_questions: useRagasForQA ? ragasNumQuestions : null,
+        ragas_model: useRagasForQA ? (modelName.includes(':') ? modelName.split(':')[0] : modelName) : null
       });
       
       alert('Configuration saved successfully!');
@@ -168,11 +194,16 @@ export default function LLMOptimization() {
     setRunResult(null);
     
     try {
-      // Validate MCQ questions exist
-      if (mcqQuestions.length === 0) {
-        setError('Please load MCQ questions before running the benchmark');
+      // Validate: either MCQ questions exist OR RAGAS is enabled
+      if (!useRagasForQA && mcqQuestions.length === 0) {
+        setError('Please load MCQ questions before running the benchmark, or enable RAGAS auto-generation');
         setRunning(false);
         return;
+      }
+      
+      if (useRagasForQA && mcqQuestions.length === 0) {
+        // RAGAS will generate questions - this is fine
+        console.log('RAGAS will auto-generate questions when benchmark runs');
       }
       
       // First save the configuration
@@ -494,7 +525,10 @@ export default function LLMOptimization() {
                 <p className="mt-2 text-xs text-gray-500">
                   Available placeholders: <code className="bg-gray-100 px-1 rounded">{'{context}'}</code>, 
                   <code className="bg-gray-100 px-1 rounded ml-1">{'{question}'}</code>, 
-                  <code className="bg-gray-100 px-1 rounded ml-1">{'{options}'}</code>
+                  <code className="bg-gray-100 px-1 rounded ml-1">{'{options}'}</code> (optional - add for MCQ, ignored for open-ended Q/A)
+                </p>
+                <p className="mt-1 text-xs text-blue-600">
+                  💡 Default template works for open-ended Q/A (RAGAS). Add <code className="bg-blue-50 px-1 py-0.5 rounded">{'{options}'}</code> placeholder if using MCQ format. The <code className="bg-blue-50 px-1 py-0.5 rounded">{'{options}'}</code> will be automatically removed when using RAGAS-generated questions.
                 </p>
               </div>
             </div>
@@ -505,11 +539,79 @@ export default function LLMOptimization() {
             <div className="bg-gradient-to-r from-green-50 to-green-100 px-6 py-4 border-b border-green-200">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-green-600" />
-                <h2 className="text-lg font-semibold text-gray-900">MCQ Test Questions</h2>
+                <h2 className="text-lg font-semibold text-gray-900">Test Questions & Answers</h2>
               </div>
             </div>
             
             <div className="p-6 space-y-4">
+              {/* Toggle between RAGAS and Custom Questions */}
+              <div className="mb-6 p-4 bg-white border-2 border-purple-200 rounded-lg">
+                <h3 className="font-medium mb-3">QA Generation Method</h3>
+                <div className="flex gap-4">
+                  <label className="flex items-center cursor-pointer">
+                    <input
+                      type="radio"
+                      name="qaMethod"
+                      value="ragas"
+                      checked={useRagasForQA}
+                      onChange={() => {
+                        setUseRagasForQA(true);
+                        setMcqQuestions([]);
+                        setShowJsonInput(false);
+                        setMcqJsonText('');
+                      }}
+                      className="mr-2 h-4 w-4 text-primary-600 focus:ring-primary-500"
+                    />
+                    <div>
+                      <span className="font-medium text-gray-900">Automatic (RAGAS)</span>
+                      <span className="ml-2 px-2 py-0.5 bg-green-100 text-green-700 text-xs font-bold rounded-full">RECOMMENDED</span>
+                      <p className="text-xs text-gray-600 mt-1">RAGAS automatically generates QA pairs from your documents</p>
+                    </div>
+                  </label>
+                  <label className="flex items-center cursor-pointer">
+                    <input
+                      type="radio"
+                      name="qaMethod"
+                      value="custom"
+                      checked={!useRagasForQA}
+                      onChange={() => setUseRagasForQA(false)}
+                      className="mr-2 h-4 w-4 text-primary-600 focus:ring-primary-500"
+                    />
+                    <div>
+                      <span className="font-medium text-gray-900">Custom MCQ Questions</span>
+                      <p className="text-xs text-gray-600 mt-1">Manually add your own multiple choice questions</p>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {/* RAGAS Configuration - Only show when RAGAS is enabled */}
+              {useRagasForQA && (
+                <div className="mb-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
+                  <h3 className="font-medium mb-3">RAGAS Configuration</h3>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      Number of QA Pairs to Generate
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="100"
+                      value={ragasNumQuestions}
+                      onChange={(e) => setRagasNumQuestions(parseInt(e.target.value) || 10)}
+                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">
+                      RAGAS will generate this many question-answer pairs from your document for evaluation (default: 10, range: 1-100).
+                      More questions provide better statistical confidence but take longer to generate and evaluate.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Custom MCQ Questions Section - Only show when RAGAS is disabled */}
+              {!useRagasForQA && (
+                <>
               <div className="flex items-center gap-4 flex-wrap">
                 <label className="btn-primary cursor-pointer flex items-center gap-2">
                   <Upload className="w-4 h-4" />
@@ -639,7 +741,10 @@ export default function LLMOptimization() {
                 </pre>
               </div>
 
-              {/* Link to Retrieval Benchmark */}
+                </>
+              )}
+
+              {/* Link to Retrieval Benchmark - Available for both RAGAS and Custom MCQ */}
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">
                   Link to Retrieval Benchmark (for context)
@@ -665,7 +770,7 @@ export default function LLMOptimization() {
         {/* Right Column - Actions & Results */}
         <div className="space-y-6">
           {/* Actions Card */}
-          <div className="bg-white rounded-xl shadow-md border border-gray-200 overflow-hidden sticky top-4">
+          <div className={`bg-white rounded-xl shadow-md border border-gray-200 overflow-hidden ${runResult && runResult.results ? '' : 'sticky top-4 self-start'} z-10`}>
             <div className="bg-gradient-to-r from-indigo-50 to-indigo-100 px-6 py-4 border-b border-indigo-200">
               <div className="flex items-center gap-2">
                 <Zap className="w-5 h-5 text-indigo-600" />
@@ -694,7 +799,7 @@ export default function LLMOptimization() {
 
               <button
                 onClick={handleRunBenchmark}
-                disabled={running || mcqQuestions.length === 0}
+                disabled={running || (!useRagasForQA && mcqQuestions.length === 0)}
                 className="btn-primary w-full flex items-center justify-center gap-2"
               >
                 {running ? (
@@ -710,9 +815,14 @@ export default function LLMOptimization() {
                 )}
               </button>
 
-              {mcqQuestions.length === 0 && (
+              {!useRagasForQA && mcqQuestions.length === 0 && (
                 <p className="text-xs text-amber-600 text-center">
                   Upload MCQ questions to run benchmark
+                </p>
+              )}
+              {useRagasForQA && (
+                <p className="text-xs text-green-600 text-center">
+                  RAGAS will auto-generate {ragasNumQuestions} QA pairs when you run the benchmark
                 </p>
               )}
 
@@ -742,7 +852,9 @@ export default function LLMOptimization() {
                   </div>
                   <div className="flex justify-between">
                     <span className="text-gray-600">Test Questions:</span>
-                    <span className="font-medium text-gray-900">{mcqQuestions.length}</span>
+                    <span className="font-medium text-gray-900">
+                      {useRagasForQA ? `RAGAS (${ragasNumQuestions} to generate)` : `${mcqQuestions.length} custom`}
+                    </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-gray-600">Total Configs:</span>
@@ -759,7 +871,7 @@ export default function LLMOptimization() {
             const bestResult = results.best_result || {};
             
             return (
-              <div className="bg-white rounded-xl shadow-md border border-gray-200 overflow-hidden">
+              <div className="bg-white rounded-xl shadow-md border border-gray-200 overflow-hidden relative z-0">
                 <div className="bg-gradient-to-r from-emerald-50 to-emerald-100 px-6 py-4 border-b border-emerald-200">
                   <div className="flex items-center gap-2">
                     <TrendingUp className="w-5 h-5 text-emerald-600" />
@@ -774,9 +886,59 @@ export default function LLMOptimization() {
                       <BarChart3 className="w-10 h-10 text-white" />
                     </div>
                     <p className="text-4xl font-bold text-gray-900 mb-2">
-                      {(bestResult.accuracy * 100).toFixed(1)}%
+                      {(() => {
+                        // Use quality_score from bestResult if available, otherwise from runResult, otherwise fallback to accuracy
+                        let qualityScore = null;
+                        
+                        // First try: quality_score in bestResult (new format)
+                        if (bestResult.quality_score !== undefined && bestResult.quality_score !== null) {
+                          qualityScore = bestResult.quality_score;
+                        }
+                        // Second try: llm_quality_score from runResult (database field)
+                        else if (runResult.llm_quality_score !== null && runResult.llm_quality_score !== undefined) {
+                          qualityScore = runResult.llm_quality_score;
+                        }
+                        // Fallback: compute from accuracy (old format)
+                        else {
+                          qualityScore = bestResult.accuracy * 100;
+                        }
+                        
+                        return qualityScore.toFixed(1);
+                      })()}%
                     </p>
-                    <p className="text-sm text-gray-600 mb-4">Best Accuracy</p>
+                    <p className="text-sm text-gray-600 mb-4">
+                      Quality Score
+                      {bestResult.quality_score !== undefined && (
+                        <span className="block text-xs text-gray-500 mt-1">
+                          (includes Accuracy + RAGAS metrics)
+                        </span>
+                      )}
+                    </p>
+                    
+                    {/* Accuracy Breakdown */}
+                    <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg text-left">
+                      <p className="text-xs font-semibold text-blue-900 mb-2">Accuracy: {(bestResult.accuracy * 100).toFixed(1)}%</p>
+                      {bestResult.avg_semantic_similarity !== undefined && bestResult.avg_semantic_similarity > 0 && (
+                        <div className="text-xs text-gray-700 space-y-1">
+                          <div className="flex justify-between">
+                            <span>Semantic Similarity:</span>
+                            <span className="font-medium">{(bestResult.avg_semantic_similarity * 100).toFixed(1)}%</span>
+                          </div>
+                          {bestResult.avg_faithfulness !== undefined && bestResult.avg_faithfulness > 0 && (
+                            <div className="flex justify-between">
+                              <span>Faithfulness:</span>
+                              <span className="font-medium">{(bestResult.avg_faithfulness * 100).toFixed(1)}%</span>
+                            </div>
+                          )}
+                          {bestResult.avg_answer_relevancy !== undefined && bestResult.avg_answer_relevancy > 0 && (
+                            <div className="flex justify-between">
+                              <span>Answer Relevancy:</span>
+                              <span className="font-medium">{(bestResult.avg_answer_relevancy * 100).toFixed(1)}%</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                     
                     {/* Best Configuration */}
                     <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 text-left">
@@ -850,6 +1012,342 @@ export default function LLMOptimization() {
                       <p className="text-lg font-bold text-purple-600">{results.provider}</p>
                     </div>
                   </div>
+                  
+                  {/* Detailed Results - Q/A Pairs */}
+                  {bestResult.detailed_results && bestResult.detailed_results.length > 0 && (
+                    <div className="mt-6 pt-6 border-t border-gray-200">
+                      <h3 className="font-semibold text-gray-900 mb-4">
+                        <FileText className="w-4 h-4 inline mr-1" />
+                        Detailed Q/A Results ({bestResult.detailed_results.length} questions)
+                      </h3>
+                      <div className="space-y-3">
+                        {bestResult.detailed_results.map((qaResult, qIdx) => {
+                          const questionKey = `question_${qIdx}`;
+                          const isExpanded = expandedQuestions[questionKey];
+                          const isMcq = qaResult.is_mcq || false;
+                          const hasRagasMetrics = qaResult.faithfulness !== undefined || 
+                                                 qaResult.answer_relevancy !== undefined || 
+                                                 qaResult.semantic_similarity !== undefined;
+                          
+                          return (
+                            <div key={qIdx} className="border border-gray-300 rounded-lg overflow-hidden">
+                              {/* Question Header - Clickable */}
+                              <button
+                                onClick={() => setExpandedQuestions(prev => ({ ...prev, [questionKey]: !prev[questionKey] }))}
+                                className="w-full p-4 bg-gradient-to-r from-blue-50 to-indigo-50 hover:from-blue-100 hover:to-indigo-100 flex items-center justify-between transition-colors text-left"
+                              >
+                                <div className="flex-1">
+                                  <div className="flex items-center gap-2 mb-1">
+                                    <span className="font-bold text-gray-700">Q{qIdx + 1}</span>
+                                    {isMcq && (
+                                      <span className="text-xs px-2 py-0.5 bg-purple-200 text-purple-800 rounded-full font-medium">
+                                        MCQ
+                                      </span>
+                                    )}
+                                    {!isMcq && hasRagasMetrics && (
+                                      <span className="text-xs px-2 py-0.5 bg-green-200 text-green-800 rounded-full font-medium">
+                                        RAGAS
+                                      </span>
+                                    )}
+                                    {qaResult.is_correct ? (
+                                      <span className="text-xs px-2 py-0.5 bg-green-200 text-green-800 rounded-full font-medium">
+                                        ✓ Correct
+                                      </span>
+                                    ) : (
+                                      <span className="text-xs px-2 py-0.5 bg-red-200 text-red-800 rounded-full font-medium">
+                                        ✗ Incorrect
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="font-medium text-gray-900 text-sm">
+                                    {qaResult.question.length > 100 
+                                      ? `${qaResult.question.substring(0, 100)}...` 
+                                      : qaResult.question}
+                                  </p>
+                                  <div className="flex items-center gap-4 mt-2 text-xs text-gray-600">
+                                    {qaResult.latency_ms !== undefined && (
+                                      <span>⚡ {qaResult.latency_ms.toFixed(0)}ms</span>
+                                    )}
+                                    {qaResult.tokens_used !== undefined && (
+                                      <span>🔢 {qaResult.tokens_used} tokens</span>
+                                    )}
+                                    {hasRagasMetrics && (
+                                      <span className="text-green-700">
+                                        {qaResult.semantic_similarity !== undefined && (
+                                          <span>Similarity: {(qaResult.semantic_similarity * 100).toFixed(1)}%</span>
+                                        )}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                {isExpanded ? <ChevronUp className="w-5 h-5 flex-shrink-0 ml-2" /> : <ChevronDown className="w-5 h-5 flex-shrink-0 ml-2" />}
+                              </button>
+
+                              {/* Expanded Question Details */}
+                              {isExpanded && (
+                                <div className="p-4 bg-white border-t border-gray-300">
+                                  {/* Full Question */}
+                                  <div className="mb-4 space-y-3">
+                                    <div>
+                                      <p className="text-xs font-semibold text-gray-700 mb-1">❓ Question:</p>
+                                      <p className="text-sm text-gray-900 bg-gray-50 p-2 rounded border">{qaResult.question}</p>
+                                    </div>
+                                    
+                                    {/* Ground Truth Answer */}
+                                    <div>
+                                      <p className="text-xs font-semibold text-gray-700 mb-1">✅ Ground Truth Answer:</p>
+                                      <p className="text-sm text-gray-700 bg-green-50 p-2 rounded border border-green-200">
+                                        {qaResult.correct_answer || 'N/A'}
+                                      </p>
+                                    </div>
+                                    
+                                    {/* LLM Response */}
+                                    <div>
+                                      <p className="text-xs font-semibold text-gray-700 mb-1">🤖 LLM Response:</p>
+                                      <p className={`text-sm p-2 rounded border ${
+                                        qaResult.is_correct 
+                                          ? 'bg-green-50 border-green-200 text-gray-900' 
+                                          : 'bg-red-50 border-red-200 text-gray-900'
+                                      }`}>
+                                        {qaResult.llm_response || qaResult.predicted_answer || 'No response'}
+                                      </p>
+                                    </div>
+                                    
+                                    {/* Error if any */}
+                                    {qaResult.error && (
+                                      <div>
+                                        <p className="text-xs font-semibold text-red-700 mb-1">⚠️ Error:</p>
+                                        <p className="text-xs text-red-600 bg-red-50 p-2 rounded border border-red-200">
+                                          {qaResult.error}
+                                        </p>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {/* RAGAS Metrics */}
+                                  {hasRagasMetrics && (
+                                    <div className="mb-4 p-3 bg-green-50 rounded-lg border-2 border-green-200">
+                                      <div className="flex items-center gap-2 mb-2">
+                                        <span className="text-sm font-semibold text-green-900">🎯 RAGAS Evaluation Scores</span>
+                                        <span className="text-xs px-2 py-0.5 bg-green-200 text-green-800 rounded-full font-medium">RAGAS</span>
+                                      </div>
+                                      <div className="grid grid-cols-3 gap-3">
+                                        {qaResult.semantic_similarity !== undefined && (
+                                          <div>
+                                            <p className="text-xs text-gray-600 mb-1">Answer Similarity</p>
+                                            <p className="text-xl font-bold text-green-600">
+                                              {(qaResult.semantic_similarity * 100).toFixed(1)}%
+                                            </p>
+                                          </div>
+                                        )}
+                                        {qaResult.faithfulness !== undefined && (
+                                          <div>
+                                            <p className="text-xs text-gray-600 mb-1">Faithfulness</p>
+                                            <p className="text-xl font-bold text-green-600">
+                                              {(qaResult.faithfulness * 100).toFixed(1)}%
+                                            </p>
+                                          </div>
+                                        )}
+                                        {qaResult.answer_relevancy !== undefined && (
+                                          <div>
+                                            <p className="text-xs text-gray-600 mb-1">Answer Relevancy</p>
+                                            <p className="text-xl font-bold text-green-600">
+                                              {(qaResult.answer_relevancy * 100).toFixed(1)}%
+                                            </p>
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {/* Performance Metrics */}
+                                  <div className="p-3 bg-blue-50 rounded-lg border border-blue-200">
+                                    <p className="text-xs font-semibold text-gray-700 mb-2">📊 Performance Metrics:</p>
+                                    <div className="grid grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+                                      {qaResult.latency_ms !== undefined && (
+                                        <div>
+                                          <span className="text-gray-600">Latency:</span>{' '}
+                                          <span className="font-semibold">{qaResult.latency_ms.toFixed(1)} ms</span>
+                                        </div>
+                                      )}
+                                      {qaResult.tokens_used !== undefined && (
+                                        <div>
+                                          <span className="text-gray-600">Tokens:</span>{' '}
+                                          <span className="font-semibold">{qaResult.tokens_used}</span>
+                                        </div>
+                                      )}
+                                      <div>
+                                        <span className="text-gray-600">Correct:</span>{' '}
+                                        <span className={`font-semibold ${qaResult.is_correct ? 'text-green-600' : 'text-red-600'}`}>
+                                          {qaResult.is_correct ? 'Yes' : 'No'}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  
+                  {/* All Configurations with Detailed Results */}
+                  {results.all_results && results.all_results.length > 1 && (
+                    <div className="mt-6 pt-6 border-t border-gray-200">
+                      <h3 className="font-semibold text-gray-900 mb-4">
+                        <BarChart3 className="w-4 h-4 inline mr-1" />
+                        All Configurations - Detailed Results ({results.all_results.length} configs)
+                      </h3>
+                      <div className="space-y-4">
+                        {results.all_results
+                          .sort((a, b) => b.accuracy - a.accuracy)
+                          .map((result, idx) => {
+                            const configKey = `config_${idx}`;
+                            const isExpanded = expandedConfigs[configKey];
+                            const detailedResults = result.detailed_results || [];
+                            
+                            return (
+                              <div key={idx} className="border border-gray-300 rounded-lg overflow-hidden">
+                                {/* Configuration Header - Clickable */}
+                                <button
+                                  onClick={() => setExpandedConfigs(prev => ({ ...prev, [configKey]: !prev[configKey] }))}
+                                  className="w-full p-4 bg-gradient-to-r from-gray-50 to-gray-100 hover:from-gray-100 hover:to-gray-150 flex items-center justify-between transition-colors"
+                                >
+                                  <div className="flex items-center gap-4">
+                                    <div className="text-lg font-bold text-gray-700">#{idx + 1}</div>
+                                    <div className="text-left">
+                                      <div className="font-medium text-gray-900">
+                                        T={result.config.temperature} • P={result.config.top_p}
+                                        {result === bestResult && (
+                                          <span className="ml-2 px-2 py-0.5 bg-emerald-200 text-emerald-800 rounded-full text-xs font-semibold">
+                                            BEST
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-sm text-gray-600">
+                                        Accuracy: {(result.accuracy * 100).toFixed(1)}% • 
+                                        Correct: {result.correct_answers}/{result.total_questions} • 
+                                        Latency: {result.avg_latency_ms?.toFixed(0)}ms
+                                      </div>
+                                    </div>
+                                  </div>
+                                  {isExpanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
+                                </button>
+
+                                {/* Expanded Configuration Details */}
+                                {isExpanded && (
+                                  <div className="p-4 bg-white border-t border-gray-300">
+                                    {/* Configuration Metrics */}
+                                    <div className="mb-4 p-3 bg-blue-50 rounded border border-blue-200">
+                                      <h4 className="font-semibold text-blue-900 mb-2">📊 Configuration Metrics</h4>
+                                      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm">
+                                        <div>
+                                          <strong>Accuracy:</strong> <span className="text-emerald-600 font-semibold">{(result.accuracy * 100).toFixed(1)}%</span>
+                                        </div>
+                                        <div>
+                                          <strong>Correct:</strong> {result.correct_answers}/{result.total_questions}
+                                        </div>
+                                        <div>
+                                          <strong>Avg Latency:</strong> {result.avg_latency_ms?.toFixed(1)} ms
+                                        </div>
+                                        <div>
+                                          <strong>Total Tokens:</strong> {result.total_tokens}
+                                        </div>
+                                        {result.avg_semantic_similarity !== undefined && (
+                                          <div>
+                                            <strong>Avg Similarity:</strong> {(result.avg_semantic_similarity * 100).toFixed(1)}%
+                                          </div>
+                                        )}
+                                        {result.avg_faithfulness !== undefined && (
+                                          <div>
+                                            <strong>Avg Faithfulness:</strong> {(result.avg_faithfulness * 100).toFixed(1)}%
+                                          </div>
+                                        )}
+                                        {result.avg_answer_relevancy !== undefined && (
+                                          <div>
+                                            <strong>Avg Relevancy:</strong> {(result.avg_answer_relevancy * 100).toFixed(1)}%
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    {/* Q/A Results for this Configuration */}
+                                    {detailedResults.length > 0 && (
+                                      <div>
+                                        <h4 className="font-semibold text-gray-900 mb-3">🔍 Q/A Results ({detailedResults.length} questions)</h4>
+                                        <div className="space-y-2 max-h-96 overflow-y-auto">
+                                          {detailedResults.map((qaResult, qIdx) => {
+                                            const questionKey = `${configKey}_q_${qIdx}`;
+                                            const isQExpanded = expandedQuestions[questionKey];
+                                            const isMcq = qaResult.is_mcq || false;
+                                            const hasRagasMetrics = qaResult.faithfulness !== undefined || 
+                                                                   qaResult.answer_relevancy !== undefined || 
+                                                                   qaResult.semantic_similarity !== undefined;
+                                            
+                                            return (
+                                              <div key={qIdx} className="border border-gray-200 rounded-lg overflow-hidden">
+                                                <button
+                                                  onClick={() => setExpandedQuestions(prev => ({ ...prev, [questionKey]: !prev[questionKey] }))}
+                                                  className="w-full p-2 bg-gray-50 hover:bg-gray-100 flex items-center justify-between text-left text-sm"
+                                                >
+                                                  <div className="flex items-center gap-2">
+                                                    <span className="font-bold">Q{qIdx + 1}</span>
+                                                    {qaResult.is_correct ? (
+                                                      <span className="text-xs px-1.5 py-0.5 bg-green-200 text-green-800 rounded">✓</span>
+                                                    ) : (
+                                                      <span className="text-xs px-1.5 py-0.5 bg-red-200 text-red-800 rounded">✗</span>
+                                                    )}
+                                                    <span className="text-xs text-gray-600">
+                                                      {qaResult.question.length > 60 
+                                                        ? `${qaResult.question.substring(0, 60)}...` 
+                                                        : qaResult.question}
+                                                    </span>
+                                                  </div>
+                                                  {isQExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                                                </button>
+                                                
+                                                {isQExpanded && (
+                                                  <div className="p-3 bg-white border-t border-gray-200 text-xs space-y-2">
+                                                    <div>
+                                                      <strong>Question:</strong> {qaResult.question}
+                                                    </div>
+                                                    <div>
+                                                      <strong>Ground Truth:</strong> {qaResult.correct_answer}
+                                                    </div>
+                                                    <div>
+                                                      <strong>LLM Response:</strong> {qaResult.llm_response || qaResult.predicted_answer || 'N/A'}
+                                                    </div>
+                                                    {hasRagasMetrics && (
+                                                      <div className="flex gap-4">
+                                                        {qaResult.semantic_similarity !== undefined && (
+                                                          <span>Similarity: {(qaResult.semantic_similarity * 100).toFixed(1)}%</span>
+                                                        )}
+                                                        {qaResult.faithfulness !== undefined && (
+                                                          <span>Faithfulness: {(qaResult.faithfulness * 100).toFixed(1)}%</span>
+                                                        )}
+                                                        {qaResult.answer_relevancy !== undefined && (
+                                                          <span>Relevancy: {(qaResult.answer_relevancy * 100).toFixed(1)}%</span>
+                                                        )}
+                                                      </div>
+                                                    )}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             );

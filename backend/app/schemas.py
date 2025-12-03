@@ -69,7 +69,7 @@ class BenchmarkCreate(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
     
     name: str = Field(..., min_length=1, max_length=255)
-    benchmark_type: Literal["embedding", "retrieval", "llm"] = Field(..., description="Type of benchmark")
+    benchmark_type: Literal["embedding", "retrieval", "llm"] = Field(..., description="Type of benchmark (embedding is deprecated - use retrieval)")
     document_id: Optional[int] = Field(None, description="ID of the document to benchmark")
     chunk_size_min: Optional[int] = Field(None, ge=50, le=5000, description="Minimum chunk size for grid search")
     chunk_size_max: Optional[int] = Field(None, ge=50, le=5000, description="Maximum chunk size for grid search")
@@ -94,8 +94,10 @@ class BenchmarkCreate(BaseModel):
     vector_store_backend: Optional[str] = Field("faiss", max_length=100, description="Vector store backend (faiss, chromadb, pinecone)")
     reranker_model: Optional[str] = Field(None, max_length=500, description="Optional reranker model name")
     use_local_reranker: Optional[bool] = Field(False, description="Use local model for reranker")
-    linked_embedding_benchmark_id: Optional[int] = Field(None, description="ID of embedding benchmark to use embeddings from")
-    test_questions: Optional[str] = Field(None, description="JSON string with test questions and ground truth answers")
+    linked_embedding_benchmark_id: Optional[int] = Field(None, description="DEPRECATED: ID of embedding benchmark to use embeddings from (retrieval benchmarks now work standalone)")
+    test_questions: Optional[str] = Field(None, description="Optional JSON string with test questions and ground truth answers. If not provided, RAGAS will automatically generate QA pairs.")
+    ragas_model: Optional[str] = Field(None, max_length=500, description="Ollama model name for RAGAS QA generation (e.g., 'llama3.2', 'mistral'). Defaults to retriever model.")
+    ragas_num_questions: Optional[int] = Field(10, ge=1, le=100, description="Number of QA pairs to generate with RAGAS (default: 10)")
 
 
 class BenchmarkUpdate(BaseModel):
@@ -128,6 +130,8 @@ class BenchmarkUpdate(BaseModel):
     use_local_reranker: Optional[bool] = None
     linked_embedding_benchmark_id: Optional[int] = None
     test_questions: Optional[str] = None
+    ragas_model: Optional[str] = Field(None, max_length=500)
+    ragas_num_questions: Optional[int] = Field(None, ge=1, le=100)
     
     # LLM configuration fields
     llm_model_provider: Optional[str] = Field(None, max_length=100)
@@ -225,25 +229,36 @@ class BenchmarkRead(BaseModel):
 # Embedding metrics schemas
 class EmbeddingMetrics(BaseModel):
     """Schema for embedding quality metrics breakdown."""
-    coverage_score: float = Field(..., ge=0.0, le=1.0, description="Coverage completeness score")
-    redundancy_score: float = Field(..., ge=0.0, le=1.0, description="Low redundancy score")
-    compactness_score: float = Field(..., ge=0.0, le=1.0, description="Balanced compactness score")
-    separability_score: float = Field(..., ge=0.0, le=1.0, description="Clear separability score")
-    stability_score: float = Field(..., ge=0.0, le=1.0, description="Stable embeddings score")
+    redundancy_score: float = Field(..., ge=0.0, le=1.0, description="Low redundancy score (higher is better)")
+    separability_score: float = Field(..., ge=0.0, le=1.0, description="Clear separability score (if labels available)")
+    stability_score: float = Field(..., ge=0.0, le=1.0, description="Stable embeddings score (if perturbations available)")
     geometry_score: float = Field(..., ge=0.0, le=1.0, description="Healthy geometry score")
 
 
 # Retrieval metrics schemas
 class RetrievalMetrics(BaseModel):
-    """Schema for retrieval quality metrics breakdown."""
-    recall_at_k: float = Field(..., ge=0.0, le=1.0, description="Recall@k score")
-    precision_at_k: float = Field(..., ge=0.0, le=1.0, description="Precision@k score")
-    mrr: float = Field(..., ge=0.0, le=1.0, description="Mean Reciprocal Rank")
-    ndcg_at_k: float = Field(..., ge=0.0, le=1.0, description="Normalized Discounted Cumulative Gain@k")
-    hit_rate_at_k: float = Field(..., ge=0.0, le=1.0, description="Hit Rate@k")
-    average_similarity: float = Field(..., ge=0.0, le=1.0, description="Average similarity of retrieved documents")
-    redundancy: float = Field(..., ge=0.0, le=1.0, description="Semantic overlap between retrieved documents")
+    """Schema for retrieval quality metrics breakdown.
+    
+    Uses RAGAS metrics (context_precision, context_recall) for end-to-end evaluation,
+    and standard IR metrics (MRR, nDCG) for ranking quality evaluation.
+    """
+    context_precision: Optional[float] = Field(None, ge=0.0, le=1.0, description="RAGAS: Precision of retrieved context for answering questions")
+    context_recall: Optional[float] = Field(None, ge=0.0, le=1.0, description="RAGAS: Recall of retrieved context for answering questions")
+    mrr: float = Field(..., ge=0.0, le=1.0, description="Mean Reciprocal Rank - position of first relevant document")
+    ndcg_at_k: float = Field(..., ge=0.0, le=1.0, description="Normalized Discounted Cumulative Gain@k - ranking quality with position weighting")
+    map: Optional[float] = Field(None, ge=0.0, le=1.0, description="Mean Average Precision (if multiple queries available)")
     latency_ms: float = Field(..., ge=0.0, description="Retrieval latency in milliseconds")
+
+
+# LLM metrics schemas
+class LLMMetrics(BaseModel):
+    """Schema for LLM quality metrics breakdown."""
+    accuracy: float = Field(..., ge=0.0, le=1.0, description="MCQ accuracy score")
+    avg_semantic_similarity: float = Field(..., ge=0.0, le=1.0, description="Average semantic similarity between LLM answers and ground truth")
+    avg_faithfulness: float = Field(..., ge=0.0, le=1.0, description="Average faithfulness score (how well answers are supported by context)")
+    avg_latency_ms: float = Field(..., ge=0.0, description="Average response latency in milliseconds")
+    total_tokens: int = Field(..., ge=0, description="Total tokens used")
+    calibration_metrics: Optional[Dict[str, float]] = Field(None, description="Confidence calibration metrics (ECE, Brier score, calibration accuracy)")
 
 
 # Run schemas
@@ -271,6 +286,11 @@ class RunRead(BaseModel):
     retrieval_config: Optional[str] = None  # JSON string
     retrieval_metrics: Optional[str] = None  # JSON string
     retrieval_quality_score: Optional[int] = None
+    
+    # LLM quality metrics
+    llm_config: Optional[str] = None  # JSON string
+    llm_metrics: Optional[str] = None  # JSON string
+    llm_quality_score: Optional[int] = None
     
     # ChromaDB collection reference
     chroma_collection_id: Optional[str] = None

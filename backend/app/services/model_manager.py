@@ -85,6 +85,7 @@ class ModelManager:
         Args:
             model_name: Model identifier. If use_local=True, this is the local directory name.
                        If use_local=False, this is the HuggingFace model name.
+                       If model_name contains ':', it's treated as an Ollama model name.
             use_local: Whether to load from local storage
             **kwargs: Additional arguments to pass to SentenceTransformer
             
@@ -93,8 +94,17 @@ class ModelManager:
             
         Raises:
             FileNotFoundError: If local model doesn't exist
+            ValueError: If model name appears to be an Ollama model (contains ':')
             Exception: If model loading fails
         """
+        # Detect Ollama model names (contain ':')
+        if ':' in model_name:
+            raise ValueError(
+                f"Model name '{model_name}' appears to be an Ollama model (contains ':'). "
+                f"Ollama models should be used with 'use_local_model=True' and an 'api_url' provided. "
+                f"For HuggingFace models, use the full model identifier (e.g., 'nomic-ai/nomic-embed-text-v1')."
+            )
+        
         if use_local:
             return self._load_local_model(model_name, **kwargs)
         else:

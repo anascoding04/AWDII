@@ -32,7 +32,7 @@ const Navbar = () => {
           <nav className="hidden md:flex items-center gap-1">
             <NavLink to="/dashboard" icon={<Home className="w-4 h-4" />}>Dashboard</NavLink>
             <NavLink to="/documents" icon={<FileText className="w-4 h-4" />}>Documents</NavLink>
-            <NavLink to="/chatbot" icon={<MessageSquare className="w-4 h-4" />}>Chatbot</NavLink>
+            <NavLink to="/chat" icon={<MessageSquare className="w-4 h-4" />}>Chatbot</NavLink>
           </nav>
 
           {/* User Menu */}

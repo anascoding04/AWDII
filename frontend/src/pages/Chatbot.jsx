@@ -7,16 +7,18 @@ const Chatbot = () => {
   const [loading, setLoading] = useState(false);
   const [benchmarks, setBenchmarks] = useState([]);
   const [selectedBenchmark, setSelectedBenchmark] = useState('');
+  const [fetchingBenchmarks, setFetchingBenchmarks] = useState(true);
+  const [error, setError] = useState(null);
   const messagesEndRef = useRef(null);
 
   useEffect(() => {
-    fetchBenchmarks();
     // Add welcome message
     setMessages([{
       role: 'bot',
-      content: 'Hello! Select a benchmark and ask me anything about your RAG system.',
+      content: 'Hello! Select an LLM benchmark and start chatting. I will use the configured LLM model to respond to your questions.',
       timestamp: new Date()
     }]);
+    fetchBenchmarks();
   }, []);
 
   useEffect(() => {
@@ -25,13 +27,21 @@ const Chatbot = () => {
 
   const fetchBenchmarks = async () => {
     try {
+      setFetchingBenchmarks(true);
+      setError(null);
       const response = await benchmarkAPI.getAll();
-      setBenchmarks(response.data);
-      if (response.data.length > 0) {
-        setSelectedBenchmark(response.data[0].id.toString());
+      // Filter for LLM benchmarks only
+      const llmBenchmarks = response.data.filter(b => b.benchmark_type === 'llm');
+      setBenchmarks(llmBenchmarks);
+      if (llmBenchmarks.length > 0) {
+        setSelectedBenchmark(llmBenchmarks[0].id.toString());
       }
     } catch (err) {
       console.error('Failed to load benchmarks:', err);
+      setError('Failed to load LLM benchmarks. Please try refreshing the page.');
+      // Don't redirect, just show error
+    } finally {
+      setFetchingBenchmarks(false);
     }
   };
 
@@ -43,20 +53,21 @@ const Chatbot = () => {
     e.preventDefault();
     if (!input.trim() || !selectedBenchmark) return;
 
+    const messageText = input.trim(); // Store the message before clearing input
     const userMessage = {
       role: 'user',
-      content: input,
+      content: messageText,
       timestamp: new Date()
     };
 
     setMessages(prev => [...prev, userMessage]);
-    setInput('');
+    setInput(''); // Clear input after storing the message
     setLoading(true);
 
     try {
       const response = await chatAPI.sendMessage({
         benchmark_id: parseInt(selectedBenchmark),
-        message: input
+        message: messageText // Use the stored message
       });
 
       const botMessage = {
@@ -81,6 +92,19 @@ const Chatbot = () => {
     }
   };
 
+  if (fetchingBenchmarks) {
+    return (
+      <div className="container mx-auto px-4 py-8 max-w-4xl">
+        <div className="flex items-center justify-center min-h-[50vh]">
+          <div className="text-center">
+            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto"></div>
+            <p className="mt-4 text-gray-600">Loading benchmarks...</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="container mx-auto px-4 py-8 max-w-4xl h-[calc(100vh-8rem)]">
       <div className="flex flex-col h-full">
@@ -88,8 +112,13 @@ const Chatbot = () => {
         <div className="card mb-4">
           <div className="flex justify-between items-center">
             <div>
-              <h1 className="text-2xl font-bold text-gray-900">RAG Assistant</h1>
-              <p className="text-gray-600 text-sm">Chat with your benchmarked RAG system</p>
+              <h1 className="text-2xl font-bold text-gray-900">LLM Chat Assistant</h1>
+              <p className="text-gray-600 text-sm">Chat with your configured LLM benchmarks</p>
+              {error && (
+                <div className="mt-2 p-2 bg-red-50 border border-red-200 rounded text-red-700 text-sm">
+                  {error}
+                </div>
+              )}
             </div>
             <div className="flex items-center gap-4">
               <label className="text-sm font-medium text-gray-700">Benchmark:</label>
@@ -100,7 +129,7 @@ const Chatbot = () => {
                 disabled={benchmarks.length === 0}
               >
                 {benchmarks.length === 0 ? (
-                  <option>No benchmarks available</option>
+                  <option>No LLM benchmarks available</option>
                 ) : (
                   benchmarks.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -164,7 +193,7 @@ const Chatbot = () => {
               onChange={(e) => setInput(e.target.value)}
               placeholder={
                 benchmarks.length === 0
-                  ? 'Create a benchmark first to start chatting'
+                  ? 'Create an LLM benchmark first to start chatting'
                   : 'Type your message...'
               }
               className="input flex-1"

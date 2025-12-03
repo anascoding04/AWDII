@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { benchmarkAPI } from '../api/endpoints';
-import { Dna, Search, Bot } from 'lucide-react';
+import { Search, Bot } from 'lucide-react';
 
 const Dashboard = () => {
   const navigate = useNavigate();
@@ -92,15 +92,6 @@ const Dashboard = () => {
   }
 
   const stages = [
-    {
-      id: 'embedding',
-      title: 'Embedding',
-      icon: <Dna className="w-8 h-8 text-blue-600" />,
-      description: 'Configure and test embedding models for semantic search.',
-      path: '/embedding-benchmarks',
-      color: 'bg-blue-100',
-      count: countByType('embedding')
-    },
     {
       id: 'retrieval',
       title: 'Retrieval',
